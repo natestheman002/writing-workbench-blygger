@@ -1,0 +1,45 @@
+{
+  "site": {
+    "origin": "https://yourname.github.io/",
+    "title": "Your Name \u2014 Notes & Essays",
+    "subtitle": "A sovereign, Git-backed essay library published as a static Blyg.",
+    "author_name": "Your Name",
+    "author_bio": "Essays and working drafts published from plain Markdown as a static Blyg.",
+    "author_links": [
+      {
+        "label": "GitHub",
+        "url": "https://github.com/yourname"
+      }
+    ],
+    "generator": "writing-workbench-blygger/0.1.0",
+    "generator_url": "https://github.com/natestheman002/writing-workbench-blygger",
+    "protocol_version": "0.4",
+    "protocol_level": 2
+  },
+  "items": [
+    {
+      "id": "why-plain-text-first",
+      "source": "essays/01-why-plain-text-first.md",
+      "code": "#01",
+      "role": "bridge",
+      "pair_id": "keeping-one-source-of-truth",
+      "pair_label": "Companion piece",
+      "created": "2026-12-30T10:00:00Z",
+      "updated": "2026-12-30T10:00:00Z",
+      "version": 1,
+      "note": "Initial publication"
+    },
+    {
+      "id": "keeping-one-source-of-truth",
+      "source": "essays/02-keeping-one-source-of-truth.md",
+      "code": "#02",
+      "role": "companion",
+      "pair_id": "why-plain-text-first",
+      "pair_label": "Starter piece",
+      "created": "2026-12-30T10:05:00Z",
+      "updated": "2026-12-30T10:05:00Z",
+      "version": 1,
+      "note": "Initial publication"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.2",
+  "updated_at": "2026-12-30",
+  "tts_long_sentence_words": 50,
+  "categories": {
+    "named_tics": [
+      {
+        "term": "ledger / ledgers",
+        "pattern": "\\bledgers?\\b",
+        "is_regex": true,
+        "note": "Hard jargon ban: replace with plain words (books, account book, record, tally, list, scorecard)."
+      },
+      {
+        "term": "quietly / quiet / quieter",
+        "pattern": "\\bquiet(?:ly|er)?\\b",
+        "is_regex": true,
+        "note": "Keep only when literal hiddenness or low volume is the actual claim."
+      },
+      {
+        "term": "cleanly",
+        "pattern": "\\bcleanly\\b",
+        "is_regex": true,
+        "note": "Common LLM filler adverb; cut or name what actually happened."
+      },
+      {
+        "term": "worth naming / saying / noticing",
+        "pattern": "\\bworth\\s+(?:naming|saying|noticing)\\b",
+        "is_regex": true,
+        "note": "Throat-clearing; state the point directly."
+      },
+      {
+        "term": "does / doing the work",
+        "pattern": "\\bdo(?:es|ing)\\s+the\\s+work\\b",
+        "is_regex": true,
+        "note": "Vague metaphor; name the actual mechanism."
+      }
+    ],
+    "contrast_crutches": [
+      {
+        "term": "not X, but Y",
+        "pattern": "\\bnot\\s+[^,.!?;]{2,45},\\s+but\\b",
+        "is_regex": true,
+        "note": "Overused rhetorical formula; state the positive claim directly."
+      },
+      {
+        "term": "less X than Y",
+        "pattern": "\\bless\\s+[^,.!?;]{2,35}\\s+than\\b",
+        "is_regex": true,
+        "note": "Watch for formulaic contrast crutches."
+      }
+    ],
+    "somatic_cliches": [
+      {
+        "term": "chest / stomach / jaw tightness",
+        "pattern": "\\b(?:tightness in (?:the|my|their) chest|chest tightens?|knot in (?:the|my|their) stomach|jaw clenches?)\\b",
+        "is_regex": true,
+        "note": "Stock melodramatic body cues; cut or describe the concrete situation."
+      }
+    ],
+    "throat_clearing_meta": [
+      {
+        "term": "this essay / this piece",
+        "pattern": "\\b(?:in this essay|this essay (?:explores|examines|looks at)|this piece (?:explores|examines))\\b",
+        "is_regex": true,
+        "note": "Skip meta-commentary; begin with the observation itself."
+      }
+    ],
+    "canonical_do_not_write": []
+  }
+}

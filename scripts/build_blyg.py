@@ -1,0 +1,947 @@
+#!/usr/bin/env python3
+"""
+Static Blygger 0.4 generator for essay-workbench.
+Supports both the 6-essay pilot (`blyg_manifest.json`) and full 141-essay library (`blyg_manifest_full.json`).
+Features:
+  - Automatic internal hypertext cross-linking across all essays in the manifest
+  - Automatic "Referenced by" backlinks on every essay page
+  - Blygger 0.4 static protocol surfaces: blyg.json, feed.xml (50-item window), items/index.json,
+    items/{id}.json, items/{id}/v{ver}.json, f/{id}/index.html, f/{id}/v{ver}/index.html
+  - Start Here + Drafts + Published + Archive pages with instant title filter
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from datetime import datetime, timezone
+from email.utils import format_datetime
+import hashlib
+import html
+import json
+from pathlib import Path
+import re
+import shutil
+import xml.etree.ElementTree as ET
+
+
+NS_BLYG = "https://blygger.org/ns/0.1"
+FEED_WINDOW = 50
+
+
+def norm_title(s: str) -> str:
+    s = html.unescape(s).strip().lower()
+    s = s.replace("\u2019", "'").replace("\u2018", "'")
+    s = s.replace("\u201c", '"').replace("\u201d", '"')
+    s = s.replace("\u2014", "-").replace("\u2013", "-")
+    s = re.sub(r"\s+", " ", s)
+    return s.strip(' "\'.,;:')
+
+
+def strip_frontmatter(raw: str) -> tuple[dict[str, str], str]:
+    fm: dict[str, str] = {}
+    body = raw
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) == 3:
+            for line in parts[1].splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    fm[k.strip()] = v.strip().strip('"').strip("'")
+            body = parts[2]
+    return fm, body.lstrip("\n")
+
+
+def parse_essay(raw: str) -> dict:
+    fm, body = strip_frontmatter(raw)
+    lines = body.splitlines()
+    title = fm.get("title", "").strip()
+    date_str = ""
+    dek = ""
+    idx = 0
+
+    while idx < len(lines) and not lines[idx].strip():
+        idx += 1
+    if idx < len(lines) and lines[idx].startswith("# "):
+        title = lines[idx][2:].strip()
+        idx += 1
+
+    while idx < len(lines) and not lines[idx].strip():
+        idx += 1
+    if idx < len(lines) and re.match(r"^\*\d{4}-\d{2}-\d{2}\*$", lines[idx].strip()):
+        date_str = lines[idx].strip().strip("*")
+        idx += 1
+
+    while idx < len(lines) and not lines[idx].strip():
+        idx += 1
+    if idx < len(lines):
+        cand = lines[idx].strip()
+        if cand.startswith("*") and cand.endswith("*") and not cand.startswith("**") and len(cand) < 550:
+            dek = cand.strip("*")
+            idx += 1
+            while idx < len(lines) and not lines[idx].strip():
+                idx += 1
+            if idx < len(lines) and lines[idx].strip() == "---":
+                idx += 1
+
+    content_body = "\n".join(lines[idx:]).lstrip("\n").strip()
+    words = len(content_body.split())
+    read_min = max(1, round(words / 230))
+    return {
+        "title": title,
+        "date_str": date_str,
+        "dek": dek,
+        "content_body": content_body,
+        "content_md": body.strip(),
+        "words": words,
+        "read_min": read_min,
+    }
+
+
+def render_inline(
+    text: str,
+    title_map: dict[str, tuple[str, str]],
+    href_prefix: str,
+    linked_ids: set[str] | None = None,
+) -> str:
+    code_slots: list[str] = []
+
+    def _code_sub(m: re.Match) -> str:
+        code_slots.append(f"<code>{html.escape(m.group(1))}</code>")
+        return f"\x00CODE{len(code_slots)-1}\x00"
+
+    t = re.sub(r"`([^`]+)`", _code_sub, text)
+
+    link_slots: list[str] = []
+
+    def _link_sub(m: re.Match) -> str:
+        label = html.escape(m.group(1))
+        url = html.escape(m.group(2), quote=True)
+        rel = ' target="_blank" rel="noopener noreferrer"' if url.startswith(("http://", "https://")) else ""
+        link_slots.append(f'<a href="{url}"{rel}>{label}</a>')
+        return f"\x00LINK{len(link_slots)-1}\x00"
+
+    t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link_sub, t)
+    t = html.escape(t)
+
+    t = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", t)
+
+    def _em_sub(m: re.Match) -> str:
+        inner = m.group(1)
+        key = norm_title(inner)
+        hit = title_map.get(key)
+        if not hit and ":" in key:
+            hit = title_map.get(key.split(":", 1)[0].strip())
+        if hit:
+            target_id, _ = hit
+            if linked_ids is not None:
+                linked_ids.add(target_id)
+            href = f"{href_prefix}{target_id}/"
+            return f'<a class="xref" href="{html.escape(href, quote=True)}"><em>{inner}</em></a>'
+        return f"<em>{inner}</em>"
+
+    t = re.sub(r"\*([^*]+)\*", _em_sub, t)
+
+    for i, repl in enumerate(link_slots):
+        t = t.replace(f"\x00LINK{i}\x00", repl)
+    for i, repl in enumerate(code_slots):
+        t = t.replace(f"\x00CODE{i}\x00", repl)
+    return t
+
+
+def md_to_html(
+    md_text: str,
+    title_map: dict[str, tuple[str, str]],
+    href_prefix: str,
+    linked_ids: set[str] | None = None,
+) -> str:
+    lines = md_text.splitlines()
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        stripped = lines[i].strip()
+        if not stripped:
+            i += 1
+            continue
+        if stripped == "---":
+            out.append("<hr>")
+            i += 1
+            continue
+        hm = re.match(r"^(#{1,4})\s+(.+)$", stripped)
+        if hm:
+            lvl = min(4, len(hm.group(1)))
+            heading_html = render_inline(hm.group(2).strip(), title_map, href_prefix, linked_ids)
+            slug = re.sub(r"[^a-z0-9]+", "-", hm.group(2).lower()).strip("-")
+            out.append(f'<h{lvl} id="{slug}">{heading_html}</h{lvl}>')
+            i += 1
+            continue
+        if stripped.startswith(">"):
+            q_lines: list[str] = []
+            while i < n and lines[i].strip().startswith(">"):
+                q_lines.append(re.sub(r"^>\s?", "", lines[i].strip()))
+                i += 1
+            inner_paras = [p.strip() for p in "\n".join(q_lines).split("\n\n") if p.strip()]
+            q_html = "".join(
+                f"<p>{render_inline(p.replace(chr(10), ' '), title_map, href_prefix, linked_ids)}</p>"
+                for p in inner_paras
+            )
+            out.append(f"<blockquote>{q_html}</blockquote>")
+            continue
+        if re.match(r"^[-*]\s+", stripped):
+            items: list[str] = []
+            while i < n and re.match(r"^[-*]\s+", lines[i].strip()):
+                item_txt = re.sub(r"^[-*]\s+", "", lines[i].strip())
+                items.append(f"<li>{render_inline(item_txt, title_map, href_prefix, linked_ids)}</li>")
+                i += 1
+            out.append("<ul>\n" + "\n".join(items) + "\n</ul>")
+            continue
+        if re.match(r"^\d+\.\s+", stripped):
+            items = []
+            while i < n and re.match(r"^\d+\.\s+", lines[i].strip()):
+                item_txt = re.sub(r"^\d+\.\s+", "", lines[i].strip())
+                items.append(f"<li>{render_inline(item_txt, title_map, href_prefix, linked_ids)}</li>")
+                i += 1
+            out.append("<ol>\n" + "\n".join(items) + "\n</ol>")
+            continue
+        p_lines: list[str] = []
+        while i < n:
+            s = lines[i].strip()
+            if (
+                not s
+                or s == "---"
+                or s.startswith("#")
+                or s.startswith(">")
+                or re.match(r"^[-*]\s+", s)
+                or re.match(r"^\d+\.\s+", s)
+            ):
+                break
+            p_lines.append(s)
+            i += 1
+        out.append(f"<p>{render_inline(' '.join(p_lines), title_map, href_prefix, linked_ids)}</p>")
+
+    return "\n".join(out)
+
+
+def rfc822(iso_str: str) -> str:
+    dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+    return format_datetime(dt.astimezone(timezone.utc), usegmt=True)
+
+
+def escape_xml(s: str) -> str:
+    return (
+        s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&apos;")
+    )
+
+
+def cdata(s: str) -> str:
+    return "<![CDATA[" + s.replace("]]>", "]]]]><![CDATA[>") + "]]>"
+
+
+STYLE_CSS = """/* Writing Workbench — Static Blyg (Protocol 0.4) */
+:root {
+  --bg: #faf8f4;
+  --surface: #f2eee6;
+  --ink: #1f1e1b;
+  --muted: #656056;
+  --accent: #8c4a27;
+  --accent-soft: #f0e3d8;
+  --border: #e4ddd1;
+  --maxw: 44rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161513;
+    --surface: #1f1d1a;
+    --ink: #e8e3d9;
+    --muted: #a39b8e;
+    --accent: #d98a5b;
+    --accent-soft: #2e231c;
+    --border: #2f2c27;
+  }
+}
+* { box-sizing: border-box; }
+html { font-size: 100%; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, serif;
+  font-size: 1.125rem;
+  line-height: 1.72;
+}
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+a.xref { text-decoration-style: dotted; text-decoration-thickness: 1.5px; }
+a.xref:hover { text-decoration-style: solid; }
+.site-header {
+  border-bottom: 1px solid var(--border);
+  padding: 1.1rem 1.25rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.site-header-inner, main, .site-footer {
+  max-width: var(--maxw);
+  margin: 0 auto;
+}
+.site-header-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+.site-brand {
+  font-family: Georgia, serif;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: none;
+  letter-spacing: -0.01em;
+}
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.05rem;
+  font-size: 0.88rem;
+}
+.site-nav a { color: var(--muted); text-decoration: none; }
+.site-nav a:hover { color: var(--accent); text-decoration: underline; }
+main { padding: 2.25rem 1.25rem 3.5rem; }
+.hero {
+  margin-bottom: 2.25rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+.hero h1 {
+  margin: 0 0 0.6rem;
+  font-size: 2rem;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+.hero p { margin: 0.45rem 0; color: var(--muted); font-size: 1.04rem; }
+.section-label {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 2rem 0 1rem;
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+.nav-card {
+  display: block;
+  padding: 1.15rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  text-decoration: none;
+  color: var(--ink);
+}
+.nav-card:hover { border-color: var(--accent); }
+.nav-card h3 { margin: 0 0 0.3rem; font-size: 1.12rem; color: var(--accent); }
+.nav-card p { margin: 0; font-size: 0.92rem; color: var(--muted); line-height: 1.48; }
+.pair-group {
+  margin-bottom: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg);
+}
+.pair-card { padding: 1.2rem 1.35rem; }
+.pair-card + .pair-card {
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.badge {
+  display: inline-block;
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+}
+.badge-bridge { background: var(--accent-soft); color: var(--accent); }
+.badge-published { background: var(--accent-soft); color: var(--accent); }
+.badge-companion, .badge-draft { background: var(--border); color: var(--ink); }
+.pair-card h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1.3rem;
+  line-height: 1.28;
+}
+.pair-card h2 a { color: var(--ink); text-decoration: none; }
+.pair-card h2 a:hover { color: var(--accent); text-decoration: underline; }
+.dek {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.96rem;
+  line-height: 1.55;
+}
+article header {
+  margin-bottom: 1.75rem;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+article header h1 {
+  margin: 0.35rem 0 0.65rem;
+  font-size: 2.02rem;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+article header .dek { font-style: italic; font-size: 1.06rem; }
+article h2 { margin: 2.1rem 0 0.75rem; font-size: 1.38rem; line-height: 1.3; }
+article h3 { margin: 1.65rem 0 0.55rem; font-size: 1.15rem; line-height: 1.35; }
+article p { margin: 0 0 1.15rem; }
+article ul, article ol { margin: 0 0 1.25rem; padding-left: 1.45rem; }
+article li { margin-bottom: 0.45rem; }
+article blockquote {
+  margin: 1.4rem 0;
+  padding: 0.2rem 0 0.2rem 1.15rem;
+  border-left: 3px solid var(--accent);
+  color: var(--muted);
+  font-style: italic;
+}
+article blockquote p:last-child { margin-bottom: 0; }
+article hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 2rem 0;
+}
+.companion-callout, .backlinks-box {
+  margin-top: 2rem;
+  padding: 1.1rem 1.25rem;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.9rem;
+}
+.companion-callout strong, .backlinks-box strong {
+  display: block;
+  margin-bottom: 0.4rem;
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.backlinks-box ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.9rem;
+}
+.backlinks-box li { margin: 0; }
+.provenance-box {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.83rem;
+  color: var(--muted);
+}
+.provenance-box ul { list-style: none; padding: 0; margin: 0.45rem 0 0; }
+.provenance-box li { margin-bottom: 0.25rem; }
+.pin-banner {
+  margin-bottom: 1.25rem;
+  padding: 0.65rem 0.95rem;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.86rem;
+}
+.filter-box {
+  width: 100%;
+  padding: 0.6rem 0.85rem;
+  margin: 0 0 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.95rem;
+}
+.archive-list { list-style: none; padding: 0; margin: 0; }
+.archive-list li {
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.archive-list .title { font-size: 1.12rem; font-weight: 700; text-decoration: none; color: var(--ink); }
+.archive-list .title:hover { color: var(--accent); text-decoration: underline; }
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding: 1.4rem 1.25rem 2.4rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.83rem;
+  color: var(--muted);
+}
+.site-footer a { color: var(--muted); }
+.site-footer a:hover { color: var(--accent); }
+"""
+
+
+def role_badge_html(role: str) -> str:
+    if role == "bridge":
+        return '<span class="badge badge-bridge">Bridge Essay</span>'
+    if role == "published":
+        return '<span class="badge badge-published">Published</span>'
+    return '<span class="badge badge-draft">Working Draft</span>'
+
+
+def page_shell(
+    *,
+    site: dict,
+    page_title: str,
+    rel_root: str,
+    body_html: str,
+    has_split_nav: bool,
+    extra_head: str = "",
+) -> str:
+    home_href = rel_root or "./"
+    split_links = ""
+    if has_split_nav:
+        split_links = f'\n        <a href="{rel_root}drafts/">Drafts</a>\n        <a href="{rel_root}published/">Published</a>'
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{html.escape(page_title)}</title>
+  <link rel="stylesheet" href="{rel_root}style.css">
+  <link rel="alternate" type="application/rss+xml" title="{html.escape(site['title'])} (RSS)" href="{rel_root}feed.xml">
+  <link rel="blyg-manifest" href="{rel_root}blyg.json">
+{extra_head}</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="site-brand" href="{home_href}">{html.escape(site['title'])}</a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="{home_href}">Start Here</a>{split_links}
+        <a href="{rel_root}archive/">Archive</a>
+        <a href="{rel_root}feed.xml">RSS</a>
+        <a href="{rel_root}blyg.json">blyg.json</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+{body_html}
+  </main>
+  <footer class="site-footer">
+    Published by {html.escape(site['author_name'])} ·
+    Blygger protocol {html.escape(site['protocol_version'])} (static) ·
+    <a href="{rel_root}feed.xml">feed.xml</a> ·
+    <a href="{rel_root}blyg.json">blyg.json</a> ·
+    <a href="{rel_root}items/index.json">items/index.json</a>
+  </footer>
+</body>
+</html>
+"""
+
+
+FILTER_SCRIPT = """<script>
+const box = document.getElementById('filter-input');
+if (box) {
+  box.addEventListener('input', () => {
+    const q = box.value.trim().toLowerCase();
+    for (const li of document.querySelectorAll('.archive-list li')) {
+      li.style.display = li.textContent.toLowerCase().includes(q) ? '' : 'none';
+    }
+  });
+}
+</script>"""
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--manifest", default="blyg_manifest.json")
+    ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "dist_blyg"))
+    ap.add_argument("--origin", default=None)
+    args = ap.parse_args()
+
+    root = Path(args.root)
+    out = Path(args.out)
+    cfg = json.loads((root / args.manifest).read_text(encoding="utf-8"))
+    site = dict(cfg["site"])
+    if args.origin:
+        site["origin"] = args.origin if args.origin.endswith("/") else args.origin + "/"
+    origin = site["origin"]
+
+    parsed_items: list[dict] = []
+    by_id: dict[str, dict] = {}
+    for entry in cfg["items"]:
+        raw = (root / entry["source"]).read_text(encoding="utf-8")
+        rec = {**entry, **parse_essay(raw)}
+        parsed_items.append(rec)
+        by_id[rec["id"]] = rec
+
+    # Build global title lookup map (full + short titles before ':')
+    global_title_map: dict[str, tuple[str, str]] = {}
+    for it in parsed_items:
+        nt = norm_title(it["title"])
+        global_title_map[nt] = (it["id"], it["title"])
+        if ":" in nt:
+            short = nt.split(":", 1)[0].strip()
+            if len(short) >= 10 and short not in global_title_map:
+                global_title_map[short] = (it["id"], it["title"])
+
+    def title_map_without(self_id: str) -> dict[str, tuple[str, str]]:
+        return {k: v for k, v in global_title_map.items() if v[0] != self_id}
+
+    # Pass 1: render bodies & collect outgoing links to compute backlinks
+    backlinks: dict[str, list[dict]] = defaultdict(list)
+    total_xrefs = 0
+    for it in parsed_items:
+        tmap = title_map_without(it["id"])
+        linked: set[str] = set()
+        it["html_live"] = md_to_html(it["content_body"], tmap, "../", linked)
+        it["html_pin"] = md_to_html(it["content_body"], tmap, "../../", None)
+        it["html_abs"] = md_to_html(it["content_body"], tmap, f"{origin}f/", None)
+        it["content_hash"] = "sha256:" + hashlib.sha256(it["content_md"].encode("utf-8")).hexdigest()
+        total_xrefs += len(linked)
+        for tid in sorted(linked):
+            backlinks[tid].append(it)
+
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / ".nojekyll").write_text("", encoding="utf-8")
+    (out / "style.css").write_text(STYLE_CSS, encoding="utf-8")
+
+    latest_updated = max(it["updated"] for it in parsed_items)
+    has_split_nav = len(parsed_items) > 12
+
+    # Pass 2: write JSON & HTML per item (with backlinks!)
+    (out / "items").mkdir(parents=True, exist_ok=True)
+    for it in parsed_items:
+        item_id = it["id"]
+        ver = int(it["version"])
+        author_obj = {"name": site["author_name"], "url": origin}
+        changelog = [{"version": ver, "at": it["updated"], "note": it["note"], "pinned": True}]
+
+        item_json = {
+            "blyg": site["protocol_version"],
+            "id": item_id,
+            "kind": "fragment",
+            "origin": origin,
+            "page": f"f/{item_id}/",
+            "author": author_obj,
+            "created": it["created"],
+            "updated": it["updated"],
+            "version": ver,
+            "content_md": it["content_md"],
+            "content_html": it["html_abs"],
+            "content_hash": it["content_hash"],
+            "media": [],
+            "changelog": changelog,
+        }
+        pinned_json = {
+            "blyg": site["protocol_version"],
+            "id": item_id,
+            "kind": "fragment",
+            "version": ver,
+            "at": it["updated"],
+            "note": it["note"],
+            "pinned": True,
+            "origin": origin,
+            "author": author_obj,
+            "content_md": it["content_md"],
+            "content_html": it["html_abs"],
+            "content_hash": it["content_hash"],
+        }
+        (out / "items" / f"{item_id}.json").write_text(
+            json.dumps(item_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        (out / "items" / item_id).mkdir(parents=True, exist_ok=True)
+        (out / "items" / item_id / f"v{ver}.json").write_text(
+            json.dumps(pinned_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+
+        pair = by_id.get(it.get("pair_id", ""))
+        bls = sorted(backlinks.get(item_id, []), key=lambda x: x["title"].lower())
+        dek_html = f'<p class="dek">{html.escape(it["dek"])}</p>' if it["dek"] else ""
+
+        def build_article(rel_root: str, is_pin: bool) -> str:
+            link_prefix = "../../" if is_pin else "../"
+            pin_banner = (
+                f'<div class="pin-banner">Pinned immutable snapshot <strong>v{ver}</strong> ({html.escape(it["updated"][:10])}). <a href="../">View live item</a></div>'
+                if is_pin
+                else ""
+            )
+            pair_block = ""
+            if pair:
+                pair_block = f"""
+      <aside class="companion-callout">
+        <strong>{html.escape(it.get('pair_label', 'Paired piece'))}</strong>
+        <a href="{link_prefix}{pair['id']}/">{html.escape(pair['title'])}</a> — {html.escape(pair['dek'])}
+      </aside>"""
+            bl_block = ""
+            if bls:
+                bl_lis = "".join(
+                    f'<li><a href="{link_prefix}{b["id"]}/">{html.escape(b["title"])}</a></li>'
+                    for b in bls
+                )
+                bl_block = f"""
+      <aside class="backlinks-box" aria-label="Referenced by">
+        <strong>Referenced by ({len(bls)})</strong>
+        <ul>{bl_lis}</ul>
+      </aside>"""
+            prov = f"""
+      <section class="provenance-box" aria-label="Version history and protocol links">
+        <div><strong>Version {ver}</strong> · Updated {html.escape(it['updated'][:10])} · {it['words']:,} words ({it['read_min']} min read)</div>
+        <ul>
+          <li><code>v{ver}</code> — {html.escape(it['note'])} (<a href="{rel_root}f/{item_id}/v{ver}/">pinned HTML</a> · <a href="{rel_root}items/{item_id}/v{ver}.json">pinned JSON</a>)</li>
+          <li>Protocol item document: <a href="{rel_root}items/{item_id}.json">items/{item_id}.json</a> · Hash: <code>{it['content_hash'][:23]}…</code></li>
+        </ul>
+      </section>"""
+            return f"""    {pin_banner}
+    <article>
+      <header>
+        <div class="badge-row">{role_badge_html(it['role'])} <span>{html.escape(it['date_str'] or it['updated'][:10])}</span> · <span>{it['read_min']} min read</span> · <span>v{ver}</span></div>
+        <h1>{html.escape(it['title'])}</h1>
+        {dek_html}
+      </header>
+      {it['html_pin'] if is_pin else it['html_live']}
+      {pair_block}
+      {bl_block}
+      {prov}
+    </article>"""
+
+        f_dir = out / "f" / item_id
+        f_dir.mkdir(parents=True, exist_ok=True)
+        (f_dir / "index.html").write_text(
+            page_shell(
+                site=site,
+                page_title=f"{it['title']} — {site['title']}",
+                rel_root="../../",
+                body_html=build_article("../../", is_pin=False),
+                has_split_nav=has_split_nav,
+                extra_head=f'  <link rel="alternate" type="application/json" href="../../items/{item_id}.json">\n',
+            ),
+            encoding="utf-8",
+        )
+        v_dir = f_dir / f"v{ver}"
+        v_dir.mkdir(parents=True, exist_ok=True)
+        (v_dir / "index.html").write_text(
+            page_shell(
+                site=site,
+                page_title=f"{it['title']} (v{ver}) — {site['title']}",
+                rel_root="../../../",
+                body_html=build_article("../../../", is_pin=True),
+                has_split_nav=has_split_nav,
+                extra_head=f'  <link rel="alternate" type="application/json" href="../../../items/{item_id}/v{ver}.json">\n',
+            ),
+            encoding="utf-8",
+        )
+
+    # blyg.json
+    manifest_json = {
+        "blyg": site["protocol_version"],
+        "level": site["protocol_level"],
+        "generator": site["generator"],
+        "generator_url": site["generator_url"],
+        "site": origin,
+        "title": site["title"],
+        "author": {
+            "name": site["author_name"],
+            "bio": site["author_bio"],
+            "links": site["author_links"],
+        },
+        "feed": "feed.xml",
+        "items": "items/index.json",
+        "updated": latest_updated,
+    }
+    (out / "blyg.json").write_text(json.dumps(manifest_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # items/index.json (complete, newest updated first)
+    sorted_items = sorted(parsed_items, key=lambda x: x["updated"], reverse=True)
+    archive_index = {
+        "updated": latest_updated,
+        "items": [
+            {
+                "id": it["id"],
+                "kind": "fragment",
+                "created": it["created"],
+                "updated": it["updated"],
+                "version": int(it["version"]),
+            }
+            for it in sorted_items
+        ],
+    }
+    (out / "items" / "index.json").write_text(
+        json.dumps(archive_index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    # feed.xml (RSS 2.0 + blyg ns, 50-entry window per spec §2.6)
+    rss_items: list[str] = []
+    for it in sorted_items[:FEED_WINDOW]:
+        item_id = it["id"]
+        ver = int(it["version"])
+        rss_items.append(
+            f"""    <item>
+      <guid isPermaLink="false">blyg:{item_id}:v{ver}</guid>
+      <link>{origin}f/{item_id}/</link>
+      <title>{escape_xml(it['title'])}</title>
+      <description>{cdata(it['html_abs'])}</description>
+      <pubDate>{rfc822(it['updated'])}</pubDate>
+      <dc:creator>{escape_xml(site['author_name'])}</dc:creator>
+      <blyg:id>{item_id}</blyg:id>
+      <blyg:kind>fragment</blyg:kind>
+      <blyg:version>{ver}</blyg:version>
+      <blyg:created>{it['created']}</blyg:created>
+      <blyg:item>{origin}items/{item_id}.json</blyg:item>
+    </item>"""
+        )
+    feed_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:blyg="{NS_BLYG}" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>{escape_xml(site['title'])}</title>
+    <link>{origin}</link>
+    <description>{escape_xml(site['author_bio'])}</description>
+    <atom:link href="{escape_xml(origin + 'feed.xml')}" rel="self" type="application/rss+xml" />
+    <lastBuildDate>{rfc822(latest_updated)}</lastBuildDate>
+    <blyg:level>{site['protocol_level']}</blyg:level>
+    <blyg:manifest>{origin}blyg.json</blyg:manifest>
+{chr(10).join(rss_items)}
+  </channel>
+</rss>
+"""
+    (out / "feed.xml").write_text(feed_xml, encoding="utf-8")
+
+    # Home page: Start Here (3 Bridge + Companion pairs + full collection doorway cards)
+    bridges = [it for it in parsed_items if it["role"] == "bridge"]
+    drafts_list = [it for it in parsed_items if it["role"] in ("draft", "companion")]
+    pub_list = [it for it in parsed_items if it["role"] in ("published", "bridge")]
+
+    pair_blocks: list[str] = []
+    for b in bridges:
+        c = by_id.get(b.get("pair_id", ""))
+        c_html = ""
+        if c:
+            c_html = f"""
+      <div class="pair-card">
+        <div class="badge-row">{role_badge_html(c['role'])} <span>{c['words']:,} words · {c['read_min']} min read</span> · <span>v{c['version']}</span></div>
+        <h2><a href="f/{c['id']}/">{html.escape(c['title'])}</a></h2>
+        <p class="dek">{html.escape(c['dek'])}</p>
+      </div>"""
+        pair_blocks.append(
+            f"""    <section class="pair-group">
+      <div class="pair-card">
+        <div class="badge-row">{role_badge_html(b['role'])} <span>{b['words']:,} words · {b['read_min']} min read</span> · <span>v{b['version']}</span></div>
+        <h2><a href="f/{b['id']}/">{html.escape(b['title'])}</a></h2>
+        <p class="dek">{html.escape(b['dek'])}</p>
+      </div>{c_html}
+    </section>"""
+        )
+
+    browse_cards = ""
+    if has_split_nav:
+        browse_cards = f"""
+    <div class="section-label">Browse the Full Library ({len(parsed_items)} Essays)</div>
+    <div class="grid-2">
+      <a class="nav-card" href="drafts/">
+        <h3>Working Drafts ({len(drafts_list)})</h3>
+        <p>The active collection — room-scale essays on cost, candor, remedies, craft, and lived faith, cross-linked throughout.</p>
+      </a>
+      <a class="nav-card" href="published/">
+        <h3>Published Archive ({len(pub_list)})</h3>
+        <p>Modernized archive essays from 2025–2026 leading up to the three bridge pieces.</p>
+      </a>
+    </div>"""
+
+    home_body = f"""    <section class="hero">
+      <h1>Start Here</h1>
+      <p>{html.escape(site['subtitle'])}</p>
+      <p>Three published bridge essays paired with three newer companion drafts make the cleanest way in. Every mention of another essay links directly to it, with backlinks and pinned snapshots underneath.</p>
+    </section>
+    <div class="section-label">Three Entry Pairs</div>
+{chr(10).join(pair_blocks)}{browse_cards}"""
+
+    (out / "index.html").write_text(
+        page_shell(site=site, page_title=site["title"], rel_root="", body_html=home_body, has_split_nav=has_split_nav),
+        encoding="utf-8",
+    )
+
+    def write_listing_page(subdir: str, heading: str, intro: str, rows_data: list[dict]) -> None:
+        rows_html: list[str] = []
+        for it in rows_data:
+            bl_cnt = len(backlinks.get(it["id"], []))
+            bl_txt = f" · <span>{bl_cnt} backlink{'s' if bl_cnt != 1 else ''}</span>" if bl_cnt else ""
+            rows_html.append(
+                f"""      <li>
+        <div class="badge-row">{role_badge_html(it['role'])} <span>{html.escape(it['code'])}</span> · <span>{it['words']:,} words</span>{bl_txt} · <a href="../items/{it['id']}.json">JSON</a></div>
+        <a class="title" href="../f/{it['id']}/">{html.escape(it['title'])}</a>
+        <p class="dek">{html.escape(it['dek'])}</p>
+      </li>"""
+            )
+        filter_html = '<input id="filter-input" class="filter-box" type="search" placeholder="Filter essays by title or description..." aria-label="Filter essays">' if len(rows_data) > 10 else ""
+        body = f"""    <section class="hero">
+      <h1>{html.escape(heading)}</h1>
+      <p>{intro}</p>
+    </section>
+    {filter_html}
+    <ul class="archive-list">
+{chr(10).join(rows_html)}
+    </ul>
+    {FILTER_SCRIPT if filter_html else ''}"""
+        d = out / subdir
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "index.html").write_text(
+            page_shell(site=site, page_title=f"{heading} — {site['title']}", rel_root="../", body_html=body, has_split_nav=has_split_nav),
+            encoding="utf-8",
+        )
+
+    write_listing_page(
+        "archive",
+        "Archive",
+        f'All {len(sorted_items)} essays in the collection, backed by <a href="../items/index.json">items/index.json</a>.',
+        sorted_items,
+    )
+    if has_split_nav:
+        write_listing_page(
+            "drafts",
+            f"Working Drafts ({len(drafts_list)})",
+            "All 71 active working drafts, ordered alphabetically by collection number, with live cross-links and backlinks across the entire library.",
+            sorted(drafts_list, key=lambda x: x["code"]),
+        )
+        write_listing_page(
+            "published",
+            f"Published Archive ({len(pub_list)})",
+            "All 70 modernized published essays from early 2025 through the 2026 bridge pieces.",
+            sorted(pub_list, key=lambda x: x["code"], reverse=True),
+        )
+
+    # Validate XML & JSON
+    ET.fromstring((out / "feed.xml").read_text(encoding="utf-8"))
+    m = json.loads((out / "blyg.json").read_text(encoding="utf-8"))
+    assert m["blyg"] == "0.4" and "webmention" not in m
+    idx_data = json.loads((out / "items" / "index.json").read_text(encoding="utf-8"))
+    assert len(idx_data["items"]) == len(parsed_items)
+
+    all_files = sum(1 for p in out.rglob("*") if p.is_file())
+    print(f"Built & validated Blyg 0.4 static site in {out}: {len(parsed_items)} essays, {all_files} files, {total_xrefs} live internal cross-links!")
+
+
+if __name__ == "__main__":
+    main()

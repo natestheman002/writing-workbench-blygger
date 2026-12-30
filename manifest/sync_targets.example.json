@@ -1,0 +1,25 @@
+{
+  "timezone": "America/Los_Angeles",
+  "txt_export_dirs": {
+    "drafts": "",
+    "published": ""
+  },
+  "compiled_docs": [
+    {
+      "key": "drafts_vol1",
+      "kind": "draft",
+      "range": [
+        1,
+        25
+      ],
+      "title": "Working Drafts Vol. 1 (01-25) - NotebookLM Sync",
+      "doc_id": "YOUR_GOOGLE_DOC_ID_HERE"
+    }
+  ],
+  "intro_doc": {
+    "title": "Collection Introduction",
+    "doc_id": "YOUR_INTRO_DOC_ID_HERE"
+  },
+  "blyg_manifest": "blyg_manifest.json",
+  "gdoc_stage_dir": "build/gdoc_sync"
+}

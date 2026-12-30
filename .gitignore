@@ -1,0 +1,6 @@
+dist_blyg/
+build/
+__pycache__/
+*.pyc
+manifest/sync_targets.json
+.env

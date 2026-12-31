@@ -1,0 +1,21 @@
+name: Verify Style Check and Blyg Build
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run deterministic style check
+        run: python3 scripts/style_check.py --collection
+      - name: Build and validate static Blygger 0.4 site
+        run: python3 scripts/build_blyg.py --manifest blyg_manifest.json --out dist_blyg

@@ -926,9 +926,12 @@ def main() -> None:
             f'<a href="{html.escape(nb_pub, quote=True)}" target="_blank" rel="noopener">Published Collection</a>.</p>'
         )
 
+    home_intro_raw = site.get("home_intro_html", "").strip()
+    home_intro_p = f'\n      <p>{home_intro_raw}</p>' if home_intro_raw else ""
+
     home_body = f"""    <section class="hero">
       <h1>Start Here</h1>
-      <p>{html.escape(site['subtitle'])}</p>
+      <p>{html.escape(site['subtitle'])}</p>{home_intro_p}
       <p>Three published bridge essays paired with three newer companion drafts make the cleanest way in. Every mention of another essay links directly to it, with backlinks and pinned snapshots underneath.</p>{home_nb_p}
     </section>
     <div class="section-label">Three Entry Pairs</div>

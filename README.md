@@ -8,6 +8,8 @@ I put this starter repository together so anyone managing a growing library of e
 
 ## Why I Built It This Way
 
+When I first shared this project, a reader's comment reminded me of a useful name for making working notes public: a **"third brain."** A **second brain**—a term popularized by Tiago Forte in *[Building a Second Brain](https://www.goodreads.com/book/show/59616977-building-a-second-brain)*—collects and organizes private notes so a writer can return to them, connect them, and catch drift over time. A **third brain** props the workshop door open so distillations from those notes and explorations sit out on the table—working drafts beside published essays—where readers can see where the thinking has gone, inspect the joints, test a premise, or carry off whatever tool works for themselves and run with it, with the author's name left off the handle.
+
 Once a writing collection passes a few dozen essays, three friction points show up fast:
 
 1. **Copy-paste drift:** An essay gets edited in one app, while the phone reading copy, the NotebookLM copy, and the published web page fall out of sync.

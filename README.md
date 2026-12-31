@@ -1,8 +1,8 @@
 # Writing Workbench + Blygger
 
-A plain-text, Git-backed writing and publishing pipeline built with **Google Antigravity**, **Google Workspace** (Google Docs, Google Drive, NotebookLM), an optional **home workstation**, and **[Blygger](https://blygger.org/)** on **GitHub Pages** (free static hosting; works on a Free personal Google Antigravity plan for light weekly use, or a paid Google AI Pro/Ultra plan for heavy multi-essay batch passes).
+A plain-text, Git-backed writing and publishing pipeline built with **Google Antigravity**, **Google Workspace** (Google Docs, Google Drive, NotebookLM), an optional **home workstation + Tailscale live preview**, and **[Blygger](https://blygger.org/)** on **GitHub Pages** (free static hosting; works on a Free personal Google Antigravity plan for light weekly use, or a paid Google AI Pro/Ultra plan for heavy multi-essay batch passes).
 
-I put this starter repository together so anyone managing a growing library of essays or working drafts can see how the pieces fit together and copy the workflow—starting small on a regular laptop in about 20 minutes, or scaling up to 100+ interconnected essays with local search and self-hosted tools.
+I put this starter repository together so anyone managing a growing library of essays or working drafts can see how the pieces fit together and copy the workflow—starting small on a regular laptop in about 20 minutes, or scaling up to 100+ interconnected essays with local search, a real-time private Tailscale preview, and synced NotebookLM links.
 
 ---
 
@@ -11,16 +11,16 @@ I put this starter repository together so anyone managing a growing library of e
 Once a writing collection passes a few dozen essays, three friction points show up fast:
 
 1. **Copy-paste drift:** An essay gets edited in one app, while the phone reading copy, the NotebookLM copy, and the published web page fall out of sync.
-2. **Style drift across revisions:** Remembering personal style rules—voice consistency, banned jargon, or keeping sentences short enough for phone text-to-speech—is tedious by hand and unreliable if left solely to an AI's memory.
-3. **Feed vs. library:** Traditional newsletter platforms flatten an interconnected body of work into a reverse-chronological river. Readers lose the map of how essays connect to each other.
+2. **Style drift across revisions:** Remembering personal style rules—voice consistency, banned jargon, inline bio/credit clutter, or keeping sentences short enough for phone text-to-speech—is tedious by hand and unreliable if left solely to an AI's memory.
+3. **Feed vs. library (and deploy lag):** Traditional newsletter platforms flatten an interconnected body of work into a reverse-chronological river, while public static hosts always lag slightly behind active edits.
 
-The fix is keeping **one canonical source of truth in plain Markdown + Git**, running a **deterministic Python style check** before anything ships, and generating every downstream surface automatically from those same files.
+The fix is keeping **one canonical source of truth in plain Markdown + Git**, running a **deterministic Python style check** before anything ships, and generating **both** a public GitHub Pages Blyg and an always-current private local preview directly from those same files.
 
 ---
 
 ## Cost & Google Antigravity Plan Requirements
 
-- **Always `$0/month` (no paid subscription required):** GitHub Pages hosting and GitHub Actions on public repositories, Python (`build_blyg.py` and `style_check.py`), a personal Google Account for Google Docs/Drive and NotebookLM, and `webmention.io` for incoming transclusion pings. Every script in this repository also runs standalone from a normal terminal without any AI agent at all.
+- **Always `$0/month` (no paid subscription required):** GitHub Pages hosting and GitHub Actions on public repositories, Python (`build_blyg.py`, `serve_live_blyg.py`, and `style_check.py`), a personal Google Account for Google Docs/Drive and NotebookLM, Tailscale Personal (for private HTTPS preview on your phone/laptop), and `webmention.io` for incoming transclusion pings. Every script in this repository also runs standalone from a normal terminal without any AI agent at all.
 - **Google Antigravity Free (personal Google Account):** Includes the Antigravity App/CLI, core Gemini models (`Gemini Helium` and `Gemini Hydrogen`), agent workflows, and Google Docs/Drive plugins under a **weekly rate limit**—enough for light, steady writing, occasional edits, and syncing a few essays per week.
 - **Paid Google AI Pro / Google AI Ultra (or an optional local LLM):** Recommended if you run **large parallel batch passes** across dozens of essays at once (such as whole-archive style sweeps), since paid plans refresh quota every **5 hours** with higher weekly limits and unlock frontier models (`Gemini Neon`, `Gemini Carbon`, and `Orchestrator`). See [antigravity.google/docs/plans](https://antigravity.google/docs/plans) for current tiers and limits.
 
@@ -30,57 +30,69 @@ The fix is keeping **one canonical source of truth in plain Markdown + Git**, ru
 
 ```mermaid
 flowchart LR
-    G["Canonical Git Repo<br/>essays/*.md + published/*.md<br/>STYLE_GUIDE.md"]
+    G["Canonical Git Repo<br/>essays/*.md + published/*.md<br/>STYLE_GUIDE.md + blyg_manifest.json"]
     A["Google Antigravity<br/>Batch editing, style checks,<br/>orchestration"]
-    W["Optional Home Workstation<br/>Local LanceDB semantic search,<br/>local LLM distillation,<br/>self-hosted Blygger Studio"]
+    W["Optional Home Workstation<br/>Local semantic search,<br/>local LLM distillation,<br/>self-hosted Blygger Studio"]
     D["Google Workspace<br/>Compiled Google Docs (for NotebookLM)<br/>+ Drive .txt files (for phone TTS)"]
-    B["Static Blygger 0.4 Site<br/>GitHub Pages ($0/mo)<br/>blyg.json + feed.xml +<br/>auto cross-links & backlinks"]
+    B["Public Static Blygger 0.4<br/>GitHub Pages ($0/mo)<br/>blyg.json + feed.xml +<br/>cross-links + Webmentions"]
+    T["Real-Time Local Preview<br/>scripts/serve_live_blyg.py<br/>Zero-cache auto-rebuild over<br/>Tailscale HTTPS (installable PWA)"]
 
     A <--> G
     W <--> G
     G -->|scripts/sync_all_surfaces.py| D
-    G -->|scripts/build_blyg.py| B
-    D -->|Sync with Google Drive| N["NotebookLM<br/>Search & listen across<br/>the entire archive"]
+    G -->|scripts/build_blyg.py --origin public| B
+    G -->|auto-rebuild on .md save| T
+    D -->|Sync with Google Drive| N["Google NotebookLM<br/>Search & ask questions<br/>linked from Blyg intros"]
+    N -.->|linked in Start Here / Drafts / Published / Archive| B
 ```
 
 ---
 
-## How the Five Pieces Work Together
+## How the Six Pieces Work Together
 
 ### 1. Plain Markdown + Git (Single Source of Truth)
 Every working draft (`essays/01-title.md`) and archived published essay (`published/P01-title.md`) lives as plain text in Git. Nothing is locked inside a proprietary database, every revision is reversible, and every downstream format can be regenerated in seconds.
 
 ### 2. Deterministic Style Gate (`STYLE_GUIDE.example.md` + `scripts/style_check.py`)
 Instead of asking an AI to "remember" writing rules, personal habits and banned phrases live in `manifest/style_rules.json` and get checked deterministically by `scripts/style_check.py`:
-- Flags banned jargon, stock metaphors, contrast crutches, and throat-clearing.
-- Flags sentences over 50 words so drafts stay comfortable to listen to via phone text-to-speech.
+- Flags banned jargon, stock metaphors, contrast crutches, rhetorical word-count drumrolls (`"in seven words"`), inline bio/credit stacks, and long mid-sentence em-dash detours.
+- Flags long sentences so drafts stay comfortable to listen to via phone text-to-speech.
 - Protects essay titles and direct quotes from false positives.
 
 ### 3. Google Antigravity + Google Workspace (`gdocs` / `gdrive` + NotebookLM)
-Working through **Google Antigravity** lets me run structured batch passes across dozens of essays at once (sweeping a specific tic, checking cross-references, or drafting a new essay against the existing archive).
+Working through **Google Antigravity** lets you run structured batch passes across dozens of essays at once (sweeping a specific tic, checking cross-references, or drafting a new essay against the existing archive).
 
 To keep **Google Workspace** and **NotebookLM** connected without manual re-uploading:
 - **Compiled Google Docs for NotebookLM:** NotebookLM syncs natively with Google Docs (unlike static `.txt` uploads). `scripts/sync_all_surfaces.py` compiles essays into multi-essay Google Docs (for example, 20–25 drafts per volume), places a **clickable Blygger Table of Contents** at the top of each Doc, and updates the exact existing Google Doc IDs in place via Antigravity's `gdocs` plugin (`scripts/push_gdocs_plan.py`). Inside NotebookLM, one click on **Sync with Google Drive** pulls in every change.
 - **Plain `.txt` copies for phone listening:** The same sync script writes clean, frontmatter-free `.txt` files into a synced Google Drive folder for phone TTS apps.
 - **Automatic date rolling:** Editing and syncing an essay automatically updates its local calendar date (`*YYYY-MM-DD*`), updates the compiled Google Doc headers, and rolls the `"As of <Month Day, Year>"` date on the collection's introduction Google Doc.
 
-### 4. Blygger (`blygger.org`) on GitHub Pages (`$0/month`)
+### 4. Dual-Origin Blygger 0.4 (`scripts/build_blyg.py`) on GitHub Pages (`$0/month`)
 **[Blygger](https://blygger.org/)** is an open, decentralized publishing protocol built on static files and RSS (`blyg.json`, `feed.xml`, versioned item JSON, and immutable pinned snapshots). It bridges chronological feed time and versioned living-essay history—a natural fit for essays that evolve over time.
 
-`scripts/build_blyg.py` (zero external dependencies—pure Python 3 standard library) compiles your Markdown files directly into a **Blygger 0.4** static site featuring:
-- **Protocol compliance:** `blyg.json` manifest, valid RSS 2.0 `feed.xml` with the `https://blygger.org/ns/0.1` namespace, `items/index.json`, `items/{id}.json` with `sha256:` content hashes, and pinned `v1` HTML/JSON snapshots.
-- **Automatic hypertext cross-links:** Any italicized mention of another essay's title automatically turns into a working link to that essay.
-- **Automatic backlinks ("Referenced by"):** Every essay page lists all other essays in the collection that link to it.
-- **Clean book-style typography:** Warm light mode, automatic dark mode, zero cookies, zero trackers.
+`scripts/build_blyg.py` (zero external dependencies—pure Python 3 standard library) compiles your Markdown files into a **Blygger 0.4 (Level 2)** static site featuring:
+- **Protocol compliance & directory readiness:** `blyg.json` manifest, valid RSS 2.0 `feed.xml` with the `https://blygger.org/ns/0.1` namespace, `items/index.json`, `items/{id}.json` with `sha256:` content hashes, and pinned `v1` HTML/JSON snapshots—ready to list directly in the public directory at [`blygger.com`](https://blygger.com/).
+- **Automatic hypertext cross-links & backlinks:** Both italicized essay-title mentions and explicit `https://<your-origin>/f/<slug>/` links automatically convert into relative `xref` links (so clicks stay inside whichever origin you are browsing—public GitHub Pages or private Tailscale preview!) and register in every essay's **"Referenced by"** backlinks section.
+- **Split Navigation & Bridge Essays (`Start Here`, `Drafts`, `Published`, `Archive`):** Once a collection grows past 12 essays, `build_blyg.py` automatically enables split navigation with client-side search filtering:
+  - Set `"featured": true` on a small number of entry pairs to keep **Start Here** uncluttered.
+  - Set `"role": "bridge"` on any published essays that connect your archive to your working drafts—they automatically appear in a top **Bridge Essays** spotlight on `/published/` without crowding your homepage.
+- **Synced Google NotebookLM intro links:** Set optional `"notebooklm_drafts_url"` and `"notebooklm_published_url"` in `blyg_manifest.json` to place clickable NotebookLM search links right inside the intro header of **Start Here**, **Drafts**, **Published**, and **Archive**.
+- **Webmention.io & `rel="me"` support:** Set optional `"webmention_endpoint"` and `"author_links"` in `blyg_manifest.json` to emit `<link rel="webmention">`, `<link rel="me">`, and the zero-dependency `webmention-render` widget on essay pages.
 
-Push the repository to a free GitHub account (`yourname.github.io`), and `.github/workflows/pages.yml` builds and publishes the static Blyg automatically on every push.
+### 5. Real-Time Private Local Preview Over Tailscale (`scripts/serve_live_blyg.py`)
+Public GitHub Pages deployments always take ~15–60 seconds (and only update when you commit and push). When you are actively revising drafts and want to read or listen to the live copy immediately on your phone or desktop, `scripts/serve_live_blyg.py` solves that cleanly:
+- **Auto-rebuild on save, zero browser cache:** On each page load, `serve_live_blyg.py` checks file mtimes across `essays/*.md`, `published/*.md`, your manifest, and `scripts/build_blyg.py`. If anything changed on disk, it runs `build_blyg.py --origin <your-local-origin> --out dist_blyg_local` in under a second and serves every response with `Cache-Control: no-store`.
+- **Private HTTPS on your phone via Tailscale Serve:** Run `serve_live_blyg.py` in the background (e.g., as a `systemd` user service in WSL2/Linux on port `8788`) and expose it strictly to your own devices with:
+  ```bash
+  tailscale serve --bg --https=443 http://127.0.0.1:8788
+  ```
+- **Installable phone app icon (PWA):** Drop a `manifest.webmanifest`, `icon-192.png`, and `icon-512.png` into `assets_pwa/` and `serve_live_blyg.py` automatically injects the PWA tags into `dist_blyg_local/`, letting you tap **"Add to Home Screen"** on Android/iOS for one-tap access to your live local archive.
+- **Zero origin clash:** Because `dist_blyg_local` is built with `--origin https://your-machine.your-tailnet.ts.net` while `dist_blyg` is built with `--origin https://yourname.github.io`, your public site stays strictly on GitHub Pages while your private preview stays strictly on Tailscale—with working relative cross-links on both.
 
-### 5. Optional: Home Workstation & Self-Hosted Blygger Studio
-You **do not** need extra hardware to copy this setup—everything above runs on a single laptop with a free GitHub account.
-
-If you already run home hardware and want to scale further, two optional upgrades slot right into this same layout:
-- **Local Workstation (Semantic Search & Local LLM):** Running a local vector index (such as LanceDB with CPU embeddings) and a local open-weight model via MCP keeps heavy log reads, overlap checks, and semantic queries across 100+ essays fast and local without spending cloud tokens.
-- **Always-On Home Node Running [Blygger Studio](https://github.com/blygger/blygger-studio):** Running the official Blygger Studio client as a background `systemd` service on a home Linux box (reachable privately over Tailscale) gives you a mobile web editor, RSS subscriptions to other blygs in the Thicket, and a built-in MCP/REST API—while GitHub Pages (or Cloudflare Workers) serves the public site.
+### 6. Optional: Home Workstation & Self-Hosted Blygger Studio
+You **do not** need extra hardware to copy this setup—everything above runs on a single laptop with a free GitHub account. If you already run home hardware and want to scale further:
+- **Local Workstation (Semantic Search & Local LLM):** Running a local vector index (such as LanceDB) and a local open-weight model via MCP keeps heavy reads, overlap checks, and semantic queries across 100+ essays fast and local without spending cloud tokens.
+- **Always-On Home Node Running [Blygger Studio](https://github.com/blygger/blygger-studio):** Running Blygger Studio as a background `systemd` service over Tailscale gives you a private feed reader for following other blygs in the Thicket—while GitHub Pages serves your public static Blyg.
 
 ---
 
@@ -99,18 +111,18 @@ python3 scripts/style_check.py --collection
 # 2. Build the static Blygger 0.4 site
 python3 scripts/build_blyg.py --manifest blyg_manifest.json --out dist_blyg
 
-# 3. Preview locally in your browser
-python3 -m http.server 8080 --directory dist_blyg
+# 3. Preview live in your browser (auto-rebuilds whenever you edit a .md file!)
+python3 scripts/serve_live_blyg.py --host 127.0.0.1 --port 8788
 ```
 
-Open `http://127.0.0.1:8080/` in your browser. Click between the two sample essays to see automatic cross-links, backlinks, pinned `v1` snapshots, `feed.xml`, and `blyg.json`.
+Open `http://127.0.0.1:8788/` in your browser. Click between the two sample essays to see automatic cross-links, backlinks, pinned `v1` snapshots, `feed.xml`, and `blyg.json`—and edit either Markdown file, then hit refresh to see the live rebuild.
 
 ### Step 2: Replace the Samples With Your Own Essays
 1. Add your Markdown essays to `essays/` (or `published/`) using the format:
    ```markdown
    # Your Essay Title
 
-   *2026-12-30*
+   *2026-12-31*
 
    *A one-sentence summary or dek.*
 
@@ -118,13 +130,14 @@ Open `http://127.0.0.1:8080/` in your browser. Click between the two sample essa
 
    Your prose starts here...
    ```
-2. Update `blyg_manifest.json` with your own `origin` (`https://yourname.github.io/`), author name, and list of essays.
+2. Update `blyg_manifest.json` with your own `origin` (`https://yourname.github.io/`), `author_name`, optional `webmention_endpoint`, optional `notebooklm_drafts_url` / `notebooklm_published_url`, and list of essays (`featured: true` for Start Here pairs; `role: "bridge"` for published bridge hubs).
 3. Customize `STYLE_GUIDE.example.md` (rename to `STYLE_GUIDE.md`) and `manifest/style_rules.json` with the specific writing tics and jargon you want caught automatically.
 
 ### Step 3: Publish Free on GitHub Pages
 1. Create a public GitHub repository named `yourname.github.io` (GitHub Free includes free Pages and Actions on public repos).
 2. In the repo's **Settings → Pages**, set Source to **GitHub Actions**.
 3. Copy `examples/github-pages.yml` to `.github/workflows/pages.yml` and push your `main` branch—GitHub Actions runs `scripts/build_blyg.py` and deploys your live Blyg to `https://yourname.github.io/`.
+4. When you're ready for others to discover your blyg, paste `https://yourname.github.io/` into **[blygger.com](https://blygger.com/)**.
 
 ### Step 4: Connect Google Antigravity + Google Workspace + NotebookLM (Optional)
 1. Enable the official **Google Docs (`gdocs`)** and **Google Drive (`gdrive`)** plugins in **Google Antigravity**.
@@ -135,7 +148,7 @@ Open `http://127.0.0.1:8080/` in your browser. Click between the two sample essa
    python3 scripts/sync_all_surfaces.py --changed
    python3 scripts/push_gdocs_plan.py
    ```
-5. Import those Google Docs into **NotebookLM** once; after future edits, click **Sync with Google Drive** inside NotebookLM to pull in the latest versions (including the clickable Blygger Table of Contents at the top of each Doc).
+5. Import those Google Docs into **NotebookLM** once, share or copy the notebook URLs into `blyg_manifest.json` (`notebooklm_drafts_url` / `notebooklm_published_url`), and click **Sync with Google Drive** inside NotebookLM after future edits.
 
 ---
 
@@ -143,20 +156,21 @@ Open `http://127.0.0.1:8080/` in your browser. Click between the two sample essa
 
 | Path | Purpose |
 |---|---|
-| `scripts/build_blyg.py` | Zero-dependency Blygger 0.4 static site generator (HTML, `blyg.json`, `feed.xml`, cross-links, backlinks, pinned snapshots) |
+| `scripts/build_blyg.py` | Zero-dependency Blygger 0.4 static site generator (dual-origin relative cross-links, backlinks, pinned snapshots, Bridge Essays spotlight, NotebookLM intros, Webmention.io) |
+| `scripts/serve_live_blyg.py` | Zero-cache, auto-rebuilding local preview server (ideal behind `tailscale serve` as an installable phone PWA) |
 | `scripts/style_check.py` | Read-only deterministic Style Guide & TTS linter |
 | `scripts/sync_all_surfaces.py` | Unified sync: date rolling → style gate → `.txt` export → compiled Google Doc Markdown → Blyg rebuild |
 | `scripts/push_gdocs_plan.py` | Pushes staged compiled Markdown into existing Google Docs via Antigravity's `gdocs` CLI |
 | `STYLE_GUIDE.example.md` | Starter human-readable style guide |
-| `manifest/style_rules.json` | Machine-checked tic/jargon/TTS rules |
+| `manifest/style_rules.json` | Machine-checked tic/jargon/inline-credit/TTS rules |
 | `manifest/sync_targets.example.json` | Template mapping essays to Google Docs and export folders |
-| `blyg_manifest.json` | Declarative list of essays to publish to your Blyg |
+| `blyg_manifest.json` | Declarative site config (origin, bridges, featured pairs, Webmention, NotebookLM links) and essay list |
 | `examples/github-pages.yml` | GitHub Actions workflow for automatic GitHub Pages publishing |
 | `essays/01-*.md`, `02-*.md` | Two sample essays wired together to verify the build out of the box |
 
 ---
 
 ## Credits & Protocol Links
-- **[Blygger Protocol](https://blygger.org/)** and **[Blygger Studio](https://github.com/blygger/blygger-studio)**
-- Built and maintained with **Google Antigravity**, **Google Workspace**, and **GitHub Pages**
+- **[Blygger Protocol](https://blygger.org/)**, **[Blygger Directory](https://blygger.com/)**, and **[Blygger Studio](https://github.com/blygger/blygger-studio)**
+- Built and maintained with **Google Antigravity**, **Google Workspace**, **Tailscale**, and **GitHub Pages**
 - License: MIT

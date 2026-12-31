@@ -115,7 +115,22 @@ def render_inline(
 
     def _link_sub(m: re.Match) -> str:
         label = html.escape(m.group(1))
-        url = html.escape(m.group(2), quote=True)
+        raw_url = m.group(2)
+        m_self = None
+        for orig in self_origins:
+            base = orig.rstrip("/")
+            if base and raw_url.startswith(base + "/f/"):
+                m_self = re.match(r"^" + re.escape(base) + r"/f/([^/#?]+)/?$", raw_url)
+                if m_self:
+                    break
+        if m_self:
+            target_id = m_self.group(1)
+            if linked_ids is not None:
+                linked_ids.add(target_id)
+            href = html.escape(f"{href_prefix}{target_id}/", quote=True)
+            link_slots.append(f'<a class="xref" href="{href}">{label}</a>')
+            return f"\x00LINK{len(link_slots)-1}\x00"
+        url = html.escape(raw_url, quote=True)
         rel = ' target="_blank" rel="noopener noreferrer"' if url.startswith(("http://", "https://")) else ""
         link_slots.append(f'<a href="{url}"{rel}>{label}</a>')
         return f"\x00LINK{len(link_slots)-1}\x00"
@@ -242,7 +257,7 @@ def cdata(s: str) -> str:
     return "<![CDATA[" + s.replace("]]>", "]]]]><![CDATA[>") + "]]>"
 
 
-STYLE_CSS = """/* Writing Workbench — Static Blyg (Protocol 0.4) */
+STYLE_CSS = """/* Static Blyg (Protocol 0.4) — writing-workbench-blygger */
 :root {
   --bg: #faf8f4;
   --surface: #f2eee6;
@@ -498,6 +513,12 @@ article hr {
 }
 .site-footer a { color: var(--muted); }
 .site-footer a:hover { color: var(--accent); }
+.webmentions-box {
+  margin-top: 1.5rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.9rem;
+}
+.webmentions-box:empty { display: none; }
 """
 
 
@@ -519,6 +540,17 @@ def page_shell(
     extra_head: str = "",
 ) -> str:
     home_href = rel_root or "./"
+    me_links = "".join(
+        f'\n  <link rel="me" href="{html.escape(lnk["url"], quote=True)}">'
+        for lnk in site.get("author_links", [])
+        if lnk.get("url")
+    )
+    wm = site.get("webmention_endpoint", "").strip()
+    wm_link = (
+        f'\n  <link rel="webmention" href="{html.escape(wm, quote=True)}">'
+        f'\n  <link rel="stylesheet" href="https://webmention.io/assets/webmention-render.css">'
+        f'\n  <script src="https://webmention.io/js/webmention-render.js" defer></script>'
+    ) if wm else ""
     split_links = ""
     if has_split_nav:
         split_links = f'\n        <a href="{rel_root}drafts/">Drafts</a>\n        <a href="{rel_root}published/">Published</a>'
@@ -530,7 +562,7 @@ def page_shell(
   <title>{html.escape(page_title)}</title>
   <link rel="stylesheet" href="{rel_root}style.css">
   <link rel="alternate" type="application/rss+xml" title="{html.escape(site['title'])} (RSS)" href="{rel_root}feed.xml">
-  <link rel="blyg-manifest" href="{rel_root}blyg.json">
+  <link rel="blyg-manifest" href="{rel_root}blyg.json">{me_links}{wm_link}
 {extra_head}</head>
 <body>
   <header class="site-header">
@@ -584,9 +616,11 @@ def main() -> None:
     out = Path(args.out)
     cfg = json.loads((root / args.manifest).read_text(encoding="utf-8"))
     site = dict(cfg["site"])
+    canonical_origin = site["origin"].rstrip("/")
     if args.origin:
         site["origin"] = args.origin if args.origin.endswith("/") else args.origin + "/"
     origin = site["origin"]
+    self_origins = tuple(dict.fromkeys([canonical_origin, origin.rstrip("/")]))
 
     parsed_items: list[dict] = []
     by_id: dict[str, dict] = {}
@@ -707,6 +741,13 @@ def main() -> None:
         <strong>Referenced by ({len(bls)})</strong>
         <ul>{bl_lis}</ul>
       </aside>"""
+            wm_block = ""
+            if not is_pin and site.get("webmention_endpoint", "").strip():
+                wm_target = f"{origin}f/{item_id}/"
+                wm_block = f"""
+      <section class="webmentions-box" aria-label="Webmentions and external transclusions">
+        <div data-webmention-target="{html.escape(wm_target, quote=True)}"></div>
+      </section>"""
             prov = f"""
       <section class="provenance-box" aria-label="Version history and protocol links">
         <div><strong>Version {ver}</strong> · Updated {html.escape(it['updated'][:10])} · {it['words']:,} words ({it['read_min']} min read)</div>
@@ -725,6 +766,7 @@ def main() -> None:
       {it['html_pin'] if is_pin else it['html_live']}
       {pair_block}
       {bl_block}
+      {wm_block}
       {prov}
     </article>"""
 
@@ -771,6 +813,7 @@ def main() -> None:
         "feed": "feed.xml",
         "items": "items/index.json",
         "updated": latest_updated,
+        **({"webmention": site["webmention_endpoint"].strip()} if site.get("webmention_endpoint", "").strip() else {}),
     }
     (out / "blyg.json").write_text(json.dumps(manifest_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -829,13 +872,14 @@ def main() -> None:
 """
     (out / "feed.xml").write_text(feed_xml, encoding="utf-8")
 
-    # Home page: Start Here (3 Bridge + Companion pairs + full collection doorway cards)
+    # Home page: Start Here (featured Bridge + Companion pairs + full collection doorway cards)
     bridges = [it for it in parsed_items if it["role"] == "bridge"]
+    featured_bridges = [it for it in bridges if it.get("featured")] or bridges[:3]
     drafts_list = [it for it in parsed_items if it["role"] in ("draft", "companion")]
     pub_list = [it for it in parsed_items if it["role"] in ("published", "bridge")]
 
     pair_blocks: list[str] = []
-    for b in bridges:
+    for b in featured_bridges:
         c = by_id.get(b.get("pair_id", ""))
         c_html = ""
         if c:
@@ -866,14 +910,26 @@ def main() -> None:
       </a>
       <a class="nav-card" href="published/">
         <h3>Published Archive ({len(pub_list)})</h3>
-        <p>Modernized archive essays from 2025–2026 leading up to the three bridge pieces.</p>
+        <p>Modernized archive essays from 2025–2026, including {len(bridges)} bridge essays connecting the archive to the working drafts.</p>
       </a>
     </div>"""
+
+    nb_drafts = site.get("notebooklm_drafts_url", "").strip()
+    nb_pub = site.get("notebooklm_published_url", "").strip()
+    home_nb_p = ""
+    if nb_drafts and nb_pub:
+        home_nb_p = (
+            f'\n      <p>Prefer to ask a plain question across the collection before reading full essays? '
+            f'Explore the synced Google NotebookLM notebooks for the '
+            f'<a href="{html.escape(nb_drafts, quote=True)}" target="_blank" rel="noopener">Working Drafts</a> '
+            f'or the '
+            f'<a href="{html.escape(nb_pub, quote=True)}" target="_blank" rel="noopener">Published Collection</a>.</p>'
+        )
 
     home_body = f"""    <section class="hero">
       <h1>Start Here</h1>
       <p>{html.escape(site['subtitle'])}</p>
-      <p>Three published bridge essays paired with three newer companion drafts make the cleanest way in. Every mention of another essay links directly to it, with backlinks and pinned snapshots underneath.</p>
+      <p>Three published bridge essays paired with three newer companion drafts make the cleanest way in. Every mention of another essay links directly to it, with backlinks and pinned snapshots underneath.</p>{home_nb_p}
     </section>
     <div class="section-label">Three Entry Pairs</div>
 {chr(10).join(pair_blocks)}{browse_cards}"""
@@ -883,7 +939,7 @@ def main() -> None:
         encoding="utf-8",
     )
 
-    def write_listing_page(subdir: str, heading: str, intro: str, rows_data: list[dict]) -> None:
+    def render_listing_items(rows_data: list[dict]) -> str:
         rows_html: list[str] = []
         for it in rows_data:
             bl_cnt = len(backlinks.get(it["id"], []))
@@ -895,14 +951,34 @@ def main() -> None:
         <p class="dek">{html.escape(it['dek'])}</p>
       </li>"""
             )
+        return chr(10).join(rows_html)
+
+    def write_listing_page(
+        subdir: str,
+        heading: str,
+        intro: str,
+        rows_data: list[dict],
+        spotlight_heading: str = "",
+        spotlight_rows: list[dict] | None = None,
+    ) -> None:
+        spotlight_html = ""
+        list_label_html = ""
+        if spotlight_rows:
+            spotlight_html = f"""    <div class="section-label">{html.escape(spotlight_heading)}</div>
+    <ul class="archive-list">
+{render_listing_items(spotlight_rows)}
+    </ul>"""
+            list_label_html = f'    <div class="section-label">All {html.escape(heading)}</div>'
         filter_html = '<input id="filter-input" class="filter-box" type="search" placeholder="Filter essays by title or description..." aria-label="Filter essays">' if len(rows_data) > 10 else ""
         body = f"""    <section class="hero">
       <h1>{html.escape(heading)}</h1>
       <p>{intro}</p>
     </section>
+{spotlight_html}
+{list_label_html}
     {filter_html}
     <ul class="archive-list">
-{chr(10).join(rows_html)}
+{render_listing_items(rows_data)}
     </ul>
     {FILTER_SCRIPT if filter_html else ''}"""
         d = out / subdir
@@ -912,30 +988,49 @@ def main() -> None:
             encoding="utf-8",
         )
 
+    archive_nb = (
+        f' Search or ask questions interactively in Google NotebookLM: '
+        f'<a href="{html.escape(nb_drafts, quote=True)}" target="_blank" rel="noopener">Working Drafts</a> · '
+        f'<a href="{html.escape(nb_pub, quote=True)}" target="_blank" rel="noopener">Published Collection</a>.'
+        if (nb_drafts and nb_pub) else ""
+    )
+    drafts_nb = (
+        f' Prefer to search or ask a question before diving into a long draft? Open the synced Google NotebookLM notebook: '
+        f'<a href="{html.escape(nb_drafts, quote=True)}" target="_blank" rel="noopener">Working Drafts</a>.'
+        if nb_drafts else ""
+    )
+    pub_nb = (
+        f' Prefer to query the archive before reading full pieces? Open the synced Google NotebookLM notebook: '
+        f'<a href="{html.escape(nb_pub, quote=True)}" target="_blank" rel="noopener">Published Collection</a>.'
+        if nb_pub else ""
+    )
     write_listing_page(
         "archive",
         "Archive",
-        f'All {len(sorted_items)} essays in the collection, backed by <a href="../items/index.json">items/index.json</a>.',
+        f'All {len(sorted_items)} essays in the collection, backed by <a href="../items/index.json">items/index.json</a>.{archive_nb}',
         sorted_items,
     )
     if has_split_nav:
         write_listing_page(
             "drafts",
             f"Working Drafts ({len(drafts_list)})",
-            "All 71 active working drafts, ordered alphabetically by collection number, with live cross-links and backlinks across the entire library.",
+            f"All {len(drafts_list)} active working drafts, ordered by collection number, with live cross-links and backlinks across the entire library.{drafts_nb}",
             sorted(drafts_list, key=lambda x: x["code"]),
         )
+        sorted_bridges = sorted(bridges, key=lambda x: len(backlinks.get(x["id"], [])), reverse=True)
         write_listing_page(
             "published",
             f"Published Archive ({len(pub_list)})",
-            "All 70 modernized published essays from early 2025 through the 2026 bridge pieces.",
+            f"All {len(pub_list)} modernized published essays from early 2025 through 2026, led by {len(bridges)} bridge essays connecting the archive directly into the working drafts.{pub_nb}",
             sorted(pub_list, key=lambda x: x["code"], reverse=True),
+            spotlight_heading=f"Bridge Essays ({len(bridges)}) — Main Junctions Into the Working Drafts",
+            spotlight_rows=sorted_bridges,
         )
 
     # Validate XML & JSON
     ET.fromstring((out / "feed.xml").read_text(encoding="utf-8"))
     m = json.loads((out / "blyg.json").read_text(encoding="utf-8"))
-    assert m["blyg"] == "0.4" and "webmention" not in m
+    assert m["blyg"] == "0.4" and (bool(site.get("webmention_endpoint", "").strip()) == ("webmention" in m))
     idx_data = json.loads((out / "items" / "index.json").read_text(encoding="utf-8"))
     assert len(idx_data["items"]) == len(parsed_items)
 

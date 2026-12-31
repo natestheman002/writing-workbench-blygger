@@ -138,6 +138,12 @@ def protected_title_spans(line: str, known_titles: set[str], in_back_matter: boo
     spans: list[tuple[int, int]] = []
     for m in FIXED_PATTERNS["pointers"].finditer(line):
         spans.append((m.start(), m.end()))
+    for m in re.finditer(r"https?://[^\s)\]>]+", line):
+        spans.append((m.start(), m.end()))
+    for m in re.finditer(r"\[([^\]]+)\]\(https?://[^)\s]+\)", line):
+        lbl = m.group(1).strip()
+        if in_back_matter or (len(lbl.split()) >= 2 and lbl[0].isupper()):
+            spans.append((m.start(), m.end()))
     for m in FIXED_PATTERNS["italic_titles"].finditer(line):
         inner = m.group(1).strip()
         low = inner.lower()
@@ -173,8 +179,11 @@ def mask_title_spans(line: str, spans: list[tuple[int, int]]) -> str:
     return "".join(out)
 
 
+MD_URL_TARGET_RE = re.compile(r"\(https?://[^)\s]+\)")
+
+
 def word_count(lines: list[tuple[int, str]]) -> int:
-    return sum(len(re.findall(r"\b\w+(?:['-]\w+)?\b", ln)) for _, ln in lines)
+    return sum(len(re.findall(r"\b\w+(?:['-]\w+)?\b", MD_URL_TARGET_RE.sub("", ln))) for _, ln in lines)
 
 
 def compile_rule_pattern(rule: dict[str, Any]) -> re.Pattern[str]:
@@ -246,6 +255,7 @@ def check_essay_text(raw_text: str, rules: dict[str, Any], essay_id: str = "", t
         for cat_name, rule_list in cats.items()
     }
     tts_limit = int(rules.get("tts_long_sentence_words", 50))
+    dash_limit = int(rules.get("dash_detour_max_words", 12))
 
     def scan_lines(lines_seq: list[tuple[int, str]], section_name: str) -> None:
         in_back = section_name == "back_matter"
@@ -302,9 +312,18 @@ def check_essay_text(raw_text: str, rules: dict[str, Any], essay_id: str = "", t
                         section=section_name,
                     )
                 if not in_back:
-                    sw = len(re.findall(r"\b\w+(?:['-]\w+)?\b", orig_sent))
+                    sw = len(re.findall(r"\b\w+(?:['-]\w+)?\b", MD_URL_TARGET_RE.sub("", orig_sent)))
                     if sw > tts_limit:
                         add_hit("tts_long_sentences", ln_no, f"{sw} words", orig_sent, f"{sw}w", False, f">{tts_limit}w breath check", section=section_name)
+            if not in_back:
+                clean_ln = MD_URL_TARGET_RE.sub("", ln)
+                for dm in re.finditer(r"(?:—|\s--\s)([^—\n]{20,})(?:—|\s--\s)", clean_ln):
+                    inner = dm.group(1).strip()
+                    if re.search(r"[.!?][\"'*]*\s+[A-Z*\"']", inner):
+                        continue
+                    dw = len(inner.split())
+                    if dw > dash_limit:
+                        add_hit("long_dash_detours", ln_no, f"{dw}w dash detour", inner[:120], f"{dw}w", False, f">{dash_limit}w detour — trim or split sentence", section=section_name)
 
             # Configurable rule categories (including `lone`, `ledger`, `canonical_do_not_write`)
             for cat_name, compiled in compiled_cats.items():
@@ -395,8 +414,10 @@ def check_essay_text(raw_text: str, rules: dict[str, Any], essay_id: str = "", t
         "somatic_cliches": unquoted_count("somatic_cliches"),
         "unearned_monetary_metaphors": unquoted_count("unearned_monetary_metaphors"),
         "throat_clearing_meta": unquoted_count("throat_clearing_meta", "body"),
+        "inline_credits": unquoted_count("inline_credits", "body"),
         "custom_watch": unquoted_count("custom_watch"),
         "tts_long_sentences": unquoted_count("tts_long_sentences"),
+        "long_dash_detours": unquoted_count("long_dash_detours"),
         "body_pointers": len(body_pointers),
         "words_per_pointer": round(body_words / len(body_pointers)) if body_pointers else 0,
         "duplicate_back_companions": len(dup_companions),
@@ -538,7 +559,7 @@ def run_collection_audit(rules: dict[str, Any]) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run deterministic §8 style self-check on essay(s)")
     parser.add_argument("target", nargs="?", help="Essay file path or ID (omit for --collection)")
-    parser.add_argument("--collection", action="store_true", help="Run full-collection heatmap & repeated-phrase discovery")
+    parser.add_argument("--collection", action="store_true", help="Run 67-essay heatmap & repeated-phrase discovery")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     args = parser.parse_args()
 

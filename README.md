@@ -1,6 +1,6 @@
 # Writing Workbench + Blygger
 
-A plain-text, Git-backed writing and publishing pipeline built with **Google Antigravity**, **Google Workspace** (Google Docs, Google Drive, NotebookLM), an optional **home workstation**, and **[Blygger](https://blygger.org/)** on **GitHub Pages** (`$0/month`).
+A plain-text, Git-backed writing and publishing pipeline built with **Google Antigravity**, **Google Workspace** (Google Docs, Google Drive, NotebookLM), an optional **home workstation**, and **[Blygger](https://blygger.org/)** on **GitHub Pages** (free static hosting; works on a Free personal Google Antigravity plan for light weekly use, or a paid Google AI Pro/Ultra plan for heavy multi-essay batch passes).
 
 I put this starter repository together so anyone managing a growing library of essays or working drafts can see how the pieces fit together and copy the workflow—starting small on a regular laptop in about 20 minutes, or scaling up to 100+ interconnected essays with local search and self-hosted tools.
 
@@ -15,6 +15,14 @@ Once a writing collection passes a few dozen essays, three friction points show 
 3. **Feed vs. library:** Traditional newsletter platforms flatten an interconnected body of work into a reverse-chronological river. Readers lose the map of how essays connect to each other.
 
 The fix is keeping **one canonical source of truth in plain Markdown + Git**, running a **deterministic Python style check** before anything ships, and generating every downstream surface automatically from those same files.
+
+---
+
+## Cost & Google Antigravity Plan Requirements
+
+- **Always `$0/month` (no paid subscription required):** GitHub Pages hosting and GitHub Actions on public repositories, Python (`build_blyg.py` and `style_check.py`), a personal Google Account for Google Docs/Drive and NotebookLM, and `webmention.io` for incoming transclusion pings. Every script in this repository also runs standalone from a normal terminal without any AI agent at all.
+- **Google Antigravity Free (personal Google Account):** Includes the Antigravity App/CLI, core Gemini models (`Gemini Helium` and `Gemini Hydrogen`), agent workflows, and Google Docs/Drive plugins under a **weekly rate limit**—enough for light, steady writing, occasional edits, and syncing a few essays per week.
+- **Paid Google AI Pro / Google AI Ultra (or an optional local LLM):** Recommended if you run **large parallel batch passes** across dozens of essays at once (such as whole-archive style sweeps), since paid plans refresh quota every **5 hours** with higher weekly limits and unlock frontier models (`Gemini Neon`, `Gemini Carbon`, and `Orchestrator`). See [antigravity.google/docs/plans](https://antigravity.google/docs/plans) for current tiers and limits.
 
 ---
 

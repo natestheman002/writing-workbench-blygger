@@ -1,0 +1,46 @@
+{
+  "hoppers": [
+    {
+      "slug": "plain-text-publishing",
+      "title": "Plain-Text Publishing & Static Blygs",
+      "short_title": "Plain-Text Publishing",
+      "description": "A curated topic slice on keeping one Git-backed Markdown source of truth and publishing it as a static Blygger 0.4 library.",
+      "public": true,
+      "items": [
+        {
+          "id": "why-plain-text-first",
+          "added_at": "2026-12-31T18:00:00Z"
+        },
+        {
+          "id": "keeping-one-source-of-truth",
+          "added_at": "2026-12-31T18:05:00Z"
+        },
+        {
+          "id": "keeping-short-notes-separate",
+          "added_at": "2026-12-31T18:10:00Z"
+        },
+        {
+          "url": "https://blygger.org/spec/0.4/",
+          "title": "Blygger Protocol Specification v0.4",
+          "author": "Blygger Protocol",
+          "source_title": "blygger.org",
+          "source_url": "https://blygger.org/",
+          "excerpt": "Open static publishing protocol bridging chronological feeds, versioned living essays, pinned snapshots, and topic-sliced hopper feeds.",
+          "added_at": "2026-12-31T18:15:00Z"
+        }
+      ]
+    },
+    {
+      "slug": "private-staging-example",
+      "title": "Private Staging Bin (Never Published)",
+      "description": "Demonstrates a private many-to-many triage hopper (public: false) that never appears on the static site or in blyg.json.",
+      "public": false,
+      "items": [
+        {
+          "id": "why-plain-text-first",
+          "added_at": "2026-12-31T18:20:00Z"
+        }
+      ]
+    }
+  ]
+}

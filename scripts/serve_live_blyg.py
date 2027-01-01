@@ -28,7 +28,7 @@ LAST_MTIME = 0.0
 
 def latest_source_mtime(manifest_name: str) -> float:
     newest = 0.0
-    for pattern in ("notes/*.md", "essays/*.md", "published/*.md", manifest_name, "scripts/build_blyg.py"):
+    for pattern in ("notes/*.md", "essays/*.md", "published/*.md", manifest_name, "hoppers.json", "scripts/build_blyg.py"):
         for p in ROOT.glob(pattern):
             try:
                 mt = p.stat().st_mtime

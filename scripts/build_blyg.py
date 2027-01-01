@@ -23,11 +23,13 @@ import re
 import secrets
 import shutil
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 
 NS_BLYG = "https://blygger.org/ns/0.1"
 FEED_WINDOW = 50
+HOPPER_EXCERPT_CHARS = 280
 CROCKFORD_B32 = "0123456789abcdefghjkmnpqrstvwxyz"
 
 
@@ -716,6 +718,34 @@ article hr {
   font-size: 0.9rem;
 }
 .webmentions-box:empty { display: none; }
+.badge-external { background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
+.hopper-prompts {
+  margin: 1.1rem 0 0;
+  padding: 0.9rem 1.1rem;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.88rem;
+  color: var(--ink);
+}
+.hopper-prompts strong {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.hopper-prompts ul { margin: 0; padding-left: 1.2rem; }
+.hopper-prompts li { margin-bottom: 0.35rem; line-height: 1.45; }
+.hopper-prompts li:last-child { margin-bottom: 0; }
+.hopper-rss-bar {
+  margin-top: 0.7rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
 """
 
 
@@ -739,6 +769,7 @@ def page_shell(
     body_html: str,
     has_split_nav: bool,
     has_notes: bool = False,
+    has_hoppers: bool = False,
     extra_head: str = "",
 ) -> str:
     home_href = rel_root or "./"
@@ -754,6 +785,8 @@ def page_shell(
         f'\n  <script src="https://webmention.io/js/webmention-render.js" defer></script>'
     ) if wm else ""
     split_links = ""
+    if has_hoppers:
+        split_links += f'\n        <a href="{rel_root}h/">Paths</a>'
     if has_notes:
         split_links += f'\n        <a href="{rel_root}notes/">Notes</a>'
     if has_split_nav:
@@ -905,6 +938,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
     ap.add_argument("--manifest", default="blyg_manifest.json")
+    ap.add_argument("--hoppers", default="hoppers.json", help="Optional declarative hoppers.json for public /h/{slug}/ curation pages & feeds")
     ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "dist_blyg"))
     ap.add_argument("--origin", default=None)
     ap.add_argument("--new-id", action="store_true", help="Print a fresh 26-char Crockford base32 Blygger ID and exit")
@@ -976,6 +1010,58 @@ def main() -> None:
     notes_list = [it for it in parsed_items if it["role"] == "note"]
     has_notes = len(notes_list) > 0
     card_threshold = int(site.get("feed_card_word_threshold", 350))
+
+    # Optional declarative hoppers (Blygger 0.4 §6.1 & §13.5, Decision #86)
+    # Private hoppers (public != true) stay completely local and emit no files or manifest entries.
+    public_hoppers: list[dict] = []
+    hoppers_path = root / args.hoppers
+    if hoppers_path.exists():
+        h_cfg = json.loads(hoppers_path.read_text(encoding="utf-8"))
+        for h in h_cfg.get("hoppers", []):
+            if h.get("public") is not True:
+                continue
+            slug = str(h.get("slug") or "").strip().lower()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
+                continue
+            resolved_members: list[dict] = []
+            for raw_m in h.get("items", []):
+                if isinstance(raw_m, str):
+                    raw_m = {"id": raw_m}
+                if raw_m.get("id") and raw_m["id"] in by_id:
+                    own_it = by_id[raw_m["id"]]
+                    resolved_members.append({
+                        "is_own": True,
+                        "item": own_it,
+                        "added_at": raw_m.get("added_at") or own_it["updated"],
+                        "note": (raw_m.get("note") or "").strip(),
+                    })
+                elif raw_m.get("url") and str(raw_m["url"]).startswith(("http://", "https://")):
+                    u = str(raw_m["url"]).strip()
+                    sp = urllib.parse.urlsplit(u)
+                    ext_origin = f"{sp.scheme}://{sp.netloc}/"
+                    resolved_members.append({
+                        "is_own": False,
+                        "url": u,
+                        "origin": ext_origin,
+                        "title": (raw_m.get("title") or u).strip(),
+                        "author": (raw_m.get("author") or "").strip(),
+                        "source_title": (raw_m.get("source_title") or sp.netloc).strip(),
+                        "source_url": (raw_m.get("source_url") or ext_origin).strip(),
+                        "excerpt": (raw_m.get("excerpt") or "").strip(),
+                        "added_at": raw_m.get("added_at") or essay_latest,
+                        "note": (raw_m.get("note") or "").strip(),
+                    })
+            if resolved_members:
+                public_hoppers.append({
+                    "slug": slug,
+                    "title": (h.get("title") or slug).strip(),
+                    "short_title": (h.get("short_title") or h.get("title") or slug).strip(),
+                    "description": (h.get("description") or "").strip(),
+                    "prompts": [str(p).strip() for p in (h.get("prompts") or []) if str(p).strip()],
+                    "notebook": (h.get("notebook") or "drafts").strip(),
+                    "members": resolved_members,
+                })
+    has_hoppers = len(public_hoppers) > 0
 
     def make_essay_card(it: dict) -> tuple[str, str]:
         """Build a concise, Thicket-friendly summary card (Markdown + HTML) linking to the full essay page."""
@@ -1200,6 +1286,7 @@ def main() -> None:
                 body_html=build_article("../../", is_pin=False),
                 has_split_nav=has_split_nav,
                 has_notes=has_notes,
+                has_hoppers=has_hoppers,
                 extra_head=(
                     f'  <link rel="canonical" href="{html.escape(item_abs_url, quote=True)}">\n'
                     f'  <link rel="alternate" type="application/json" href="../../items/{item_id}.json">\n'
@@ -1218,6 +1305,7 @@ def main() -> None:
                 body_html=build_article("../../../", is_pin=True),
                 has_split_nav=has_split_nav,
                 has_notes=has_notes,
+                has_hoppers=has_hoppers,
                 extra_head=f'  <link rel="alternate" type="application/json" href="../../../items/{item_id}/v{ver}.json">\n',
             ),
             encoding="utf-8",
@@ -1240,6 +1328,20 @@ def main() -> None:
         "items": "items/index.json",
         "updated": essay_latest,
         **({"webmention": site["webmention_endpoint"].strip()} if site.get("webmention_endpoint", "").strip() else {}),
+        **(
+            {
+                "hoppers": [
+                    {
+                        "title": h["title"],
+                        "page": f"h/{h['slug']}/",
+                        "feed": f"h/{h['slug']}/feed.xml",
+                    }
+                    for h in public_hoppers
+                ]
+            }
+            if public_hoppers
+            else {}
+        ),
     }
     (out / "blyg.json").write_text(json.dumps(manifest_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -1378,6 +1480,25 @@ def main() -> None:
       </div>
     </section>""" + browse_cards
 
+    if has_hoppers:
+        path_cards = []
+        for h in public_hoppers:
+            cnt = len(h["members"])
+            path_cards.append(
+                f"""      <a class="nav-card" href="h/{h['slug']}/">
+        <h3>{html.escape(h['short_title'])} ({cnt})</h3>
+        <p>{html.escape(h['description'][:155] + ('…' if len(h['description']) > 155 else ''))}</p>
+      </a>"""
+            )
+        browse_cards = (
+            f"""
+    <div class="section-label">Reading Paths ({len(public_hoppers)}) — Topic Hoppers · <a href="h/">All paths &amp; topic feeds →</a></div>
+    <div class="grid-2">
+{chr(10).join(path_cards)}
+    </div>"""
+            + browse_cards
+        )
+
     nb_drafts = site.get("notebooklm_drafts_url", "").strip()
     nb_pub = site.get("notebooklm_published_url", "").strip()
     home_nb_p = ""
@@ -1402,7 +1523,7 @@ def main() -> None:
 {chr(10).join(pair_blocks)}{browse_cards}"""
 
     (out / "index.html").write_text(
-        page_shell(site=site, page_title=site["title"], rel_root="", body_html=home_body, has_split_nav=has_split_nav, has_notes=has_notes),
+        page_shell(site=site, page_title=site["title"], rel_root="", body_html=home_body, has_split_nav=has_split_nav, has_notes=has_notes, has_hoppers=has_hoppers),
         encoding="utf-8",
     )
 
@@ -1451,7 +1572,7 @@ def main() -> None:
         d = out / subdir
         d.mkdir(parents=True, exist_ok=True)
         (d / "index.html").write_text(
-            page_shell(site=site, page_title=f"{heading} — {site['title']}", rel_root="../", body_html=body, has_split_nav=has_split_nav, has_notes=has_notes),
+            page_shell(site=site, page_title=f"{heading} — {site['title']}", rel_root="../", body_html=body, has_split_nav=has_split_nav, has_notes=has_notes, has_hoppers=has_hoppers),
             encoding="utf-8",
         )
 
@@ -1501,19 +1622,200 @@ def main() -> None:
             sorted(notes_list, key=lambda x: x["updated"], reverse=True),
         )
 
+    # Public Hoppers: /h/ index, /h/{slug}/ curation pages, and /h/{slug}/feed.xml (Blygger 0.4 §13.5, NO blyg: namespace)
+    def _clamp_excerpt(text: str, limit: int = HOPPER_EXCERPT_CHARS) -> str:
+        t = re.sub(r"\s+", " ", text or "").strip()
+        if len(t) <= limit:
+            return t
+        cut = t[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return cut + "…"
+
+    if has_hoppers:
+        h_root = out / "h"
+        h_root.mkdir(parents=True, exist_ok=True)
+        index_rows: list[str] = []
+        for h in public_hoppers:
+            slug = h["slug"]
+            h_dir = h_root / slug
+            h_dir.mkdir(parents=True, exist_ok=True)
+            feed_members = sorted(h["members"], key=lambda m: m["added_at"], reverse=True)
+            newest_ts = feed_members[0]["added_at"]
+
+            # Plain RSS 2.0 topic feed (spec 0.4 §13.5: NO xmlns:blyg, NO blyg:* elements, whole list, newest-joined first)
+            rss_rows: list[str] = []
+            for mem in feed_members:
+                if mem["is_own"]:
+                    it = mem["item"]
+                    item_link = f"{origin}{item_rel_page(it)}"
+                    guid = f"hopper:{slug}:{origin}:{it['id']}"
+                    raw_exc = mem["note"] or it["dek"] or re.sub(r"<[^>]+>", " ", it["html_abs"])
+                    exc = _clamp_excerpt(raw_exc)
+                    desc_html = (
+                        f"<p>{html.escape(exc)}</p>\n"
+                        f'<p><a href="{html.escape(item_link, quote=True)}">Read at {html.escape(site["title"])} →</a></p>'
+                    )
+                    rss_rows.append(
+                        f"""    <item>
+      <guid isPermaLink="false">{escape_xml(guid)}</guid>
+      <link>{escape_xml(item_link)}</link>
+      <title>{escape_xml(it['title'])}</title>
+      <description>{cdata(desc_html)}</description>
+      <pubDate>{rfc822(mem['added_at'])}</pubDate>
+      <dc:creator>{escape_xml(site['author_name'])}</dc:creator>
+    </item>"""
+                    )
+                else:
+                    u = mem["url"]
+                    uid = hashlib.sha256(u.encode("utf-8")).hexdigest()[:16]
+                    guid = f"hopper:{slug}:{mem['origin']}:{uid}"
+                    exc = _clamp_excerpt(mem["note"] or mem["excerpt"] or mem["title"])
+                    src_title = mem["source_title"]
+                    src_url = mem["source_url"]
+                    desc_html = (
+                        f"<p>{html.escape(exc)}</p>\n"
+                        f'<p><a href="{html.escape(u, quote=True)}">Read at {html.escape(src_title)} →</a></p>'
+                    )
+                    creator_line = f"\n      <dc:creator>{escape_xml(mem['author'])}</dc:creator>" if mem["author"] else ""
+                    rss_rows.append(
+                        f"""    <item>
+      <guid isPermaLink="false">{escape_xml(guid)}</guid>
+      <link>{escape_xml(u)}</link>
+      <title>{escape_xml(mem['title'])}</title>
+      <description>{cdata(desc_html)}</description>
+      <pubDate>{rfc822(mem['added_at'])}</pubDate>{creator_line}
+      <source url="{escape_xml(src_url)}">{escape_xml(src_title)}</source>
+    </item>"""
+                    )
+
+            h_feed_title = f"{h['title']} — {site['title']}"
+            h_page_url = f"{origin}h/{slug}/"
+            h_feed_url = f"{origin}h/{slug}/feed.xml"
+            h_feed_desc = h["description"] or f"A curated reading path on {site['title']} ({len(feed_members)} items)."
+            h_feed_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>{escape_xml(h_feed_title)}</title>
+    <link>{escape_xml(h_page_url)}</link>
+    <description>{escape_xml(h_feed_desc)}</description>
+    <atom:link href="{escape_xml(h_feed_url)}" rel="self" type="application/rss+xml" />
+    <lastBuildDate>{rfc822(newest_ts)}</lastBuildDate>
+{chr(10).join(rss_rows)}
+  </channel>
+</rss>
+"""
+            (h_dir / "feed.xml").write_text(h_feed_xml, encoding="utf-8")
+
+            # Static HTML curation page /h/{slug}/index.html (display in curated reading order)
+            list_lis: list[str] = []
+            for mem in h["members"]:
+                if mem["is_own"]:
+                    it = mem["item"]
+                    bl_cnt = len(backlinks.get(it["id"], []))
+                    bl_txt = f" · <span>{bl_cnt} backlink{'s' if bl_cnt != 1 else ''}</span>" if bl_cnt else ""
+                    pattrs = preview_attrs_for(it["id"], by_id)
+                    dek_txt = mem["note"] or it["dek"]
+                    list_lis.append(
+                        f"""      <li>
+        <div class="badge-row">{role_badge_html(it['role'], it['kind'])} <span>{html.escape(it['code'])}</span> · <span>{it['read_min']} min read ({it['words']:,} words)</span>{bl_txt}</div>
+        <a class="title xref" href="../../{item_rel_page(it)}"{pattrs}>{html.escape(it['title'])}</a>
+        <p class="dek">{html.escape(dek_txt)}</p>
+      </li>"""
+                    )
+                else:
+                    byline = f"<span>{html.escape(mem['author'])}</span> · " if mem["author"] else ""
+                    dek_txt = mem["note"] or mem["excerpt"]
+                    list_lis.append(
+                        f"""      <li>
+        <div class="badge-row"><span class="badge badge-external">External</span> {byline}<span>{html.escape(mem['source_title'])}</span></div>
+        <a class="title ext" href="{html.escape(mem['url'], quote=True)}" target="_blank" rel="noopener noreferrer">{html.escape(mem['title'])}</a>
+        <p class="dek">{html.escape(dek_txt)}</p>
+      </li>"""
+                    )
+
+            prompts_html = ""
+            if h["prompts"]:
+                nb_url = nb_pub if h["notebook"] == "published" else nb_drafts
+                nb_cta = (
+                    f' (<a href="{html.escape(nb_url, quote=True)}" target="_blank" rel="noopener">Open synced NotebookLM →</a>)'
+                    if nb_url else ""
+                )
+                p_lis = "".join(f"<li><em>&ldquo;{html.escape(p)}&rdquo;</em></li>" for p in h["prompts"])
+                prompts_html = f"""
+      <div class="hopper-prompts">
+        <strong>Try asking NotebookLM{nb_cta}</strong>
+        <ul>{p_lis}</ul>
+      </div>"""
+
+            h_body = f"""    <section class="hero">
+      <div class="badge-row"><span class="badge badge-bridge">Reading Path</span> <span>{len(h['members'])} items</span> · <a href="../">All paths</a></div>
+      <h1>{html.escape(h['title'])}</h1>
+      <p>{html.escape(h['description'])}</p>{prompts_html}
+      <div class="hopper-rss-bar">Subscribe to just this topic in Blygger Studio or any RSS reader: <a href="feed.xml">h/{html.escape(slug)}/feed.xml</a></div>
+    </section>
+    <ul class="archive-list">
+{chr(10).join(list_lis)}
+    </ul>"""
+
+            (h_dir / "index.html").write_text(
+                page_shell(
+                    site=site,
+                    page_title=f"{h['title']} — {site['title']}",
+                    rel_root="../../",
+                    body_html=h_body,
+                    has_split_nav=has_split_nav,
+                    has_notes=has_notes,
+                    has_hoppers=has_hoppers,
+                    extra_head=f'  <link rel="alternate" type="application/rss+xml" title="{html.escape(h_feed_title, quote=True)}" href="feed.xml">\n',
+                ),
+                encoding="utf-8",
+            )
+            index_rows.append(
+                f"""      <li>
+        <div class="badge-row"><span class="badge badge-bridge">Reading Path</span> <span>{len(h['members'])} items</span> · <a href="{slug}/feed.xml">Topic RSS</a></div>
+        <a class="title" href="{slug}/">{html.escape(h['title'])}</a>
+        <p class="dek">{html.escape(h['description'])}</p>
+      </li>"""
+            )
+
+        h_idx_body = f"""    <section class="hero">
+      <h1>Reading Paths ({len(public_hoppers)})</h1>
+      <p>Curated topic hoppers through the collection—each has its own static reading list and plain RSS 2.0 topic feed (Blygger 0.4 §13.5), so you can follow a single theme without subscribing to the entire archive.</p>
+    </section>
+    <ul class="archive-list">
+{chr(10).join(index_rows)}
+    </ul>"""
+        (h_root / "index.html").write_text(
+            page_shell(
+                site=site,
+                page_title=f"Reading Paths — {site['title']}",
+                rel_root="../",
+                body_html=h_idx_body,
+                has_split_nav=has_split_nav,
+                has_notes=has_notes,
+                has_hoppers=has_hoppers,
+            ),
+            encoding="utf-8",
+        )
+
     # Validate XML & JSON
     ET.fromstring((out / "feed.xml").read_text(encoding="utf-8"))
     if note_feed_items:
         ET.fromstring((out / "notes" / "feed.xml").read_text(encoding="utf-8"))
+    for h in public_hoppers:
+        hf_txt = (out / "h" / h["slug"] / "feed.xml").read_text(encoding="utf-8")
+        assert "xmlns:blyg" not in hf_txt and "<blyg:" not in hf_txt, f"blyg: namespace leaked into hopper feed {h['slug']}!"
+        ET.fromstring(hf_txt)
     m = json.loads((out / "blyg.json").read_text(encoding="utf-8"))
     assert m["blyg"] == "0.4" and (bool(site.get("webmention_endpoint", "").strip()) == ("webmention" in m))
+    assert bool(public_hoppers) == ("hoppers" in m)
     idx_data = json.loads((out / "items" / "index.json").read_text(encoding="utf-8"))
     assert len(idx_data["items"]) == len(essay_feed_items)
 
     all_files = sum(1 for p in out.rglob("*") if p.is_file())
     note_lbl = "note" if len(note_feed_items) == 1 else "notes"
     essay_lbl = "essay" if len(essay_feed_items) == 1 else "essays"
-    print(f"Built & validated Blyg 0.4 static site in {out}: {len(essay_feed_items)} {essay_lbl}, {len(note_feed_items)} {note_lbl}, {all_files} files, {total_xrefs} live internal cross-links!")
+    hop_txt = f", {len(public_hoppers)} public hoppers" if public_hoppers else ""
+    print(f"Built & validated Blyg 0.4 static site in {out}: {len(essay_feed_items)} {essay_lbl}, {len(note_feed_items)} {note_lbl}{hop_txt}, {all_files} files, {total_xrefs} live internal cross-links!")
 
 
 if __name__ == "__main__":

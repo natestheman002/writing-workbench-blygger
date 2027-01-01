@@ -663,6 +663,28 @@ article hr {
 .backlinks-box + .backlinks-box, .companion-callout + .backlinks-box {
   margin-top: 0.85rem;
 }
+.discussions-box {
+  margin-top: 1.5rem;
+  padding: 1rem 1.2rem;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.88rem;
+}
+.discussions-box strong {
+  display: block;
+  margin-bottom: 0.45rem;
+  color: var(--ink);
+}
+.discussions-box ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.discussions-box li { margin-bottom: 0.35rem; }
+.discussions-box code { font-size: 0.82rem; color: var(--ink); }
 .discuss-cta {
   margin: 2rem 0 0;
   padding: 1rem 1.2rem;
@@ -1362,19 +1384,60 @@ def main() -> None:
         <strong>Referenced by ({len(bls)})</strong>
         <ul>{bl_lis}</ul>
       </aside>"""
+            rec_discussions = sorted(
+                [d for d in (it.get("discussions") or []) if isinstance(d, dict) and (d.get("url") or d.get("note"))],
+                key=lambda d: str(d.get("date") or ""),
+                reverse=True,
+            )
+            discussions_box = ""
+            if not is_pin and rec_discussions:
+                d_lis = []
+                for d in rec_discussions:
+                    d_date = html.escape(str(d.get("date") or "undated"))
+                    d_plat = html.escape(str(d.get("platform") or "Discussion"))
+                    d_note = html.escape(str(d.get("note") or ""))
+                    d_url = str(d.get("url") or "").strip()
+                    plat_part = (
+                        f'<a class="ext" href="{html.escape(d_url, quote=True)}" target="_blank" rel="noopener noreferrer">{d_plat}</a>'
+                        if d_url
+                        else f"<span>{d_plat}</span>"
+                    )
+                    note_part = f" — {d_note}" if d_note else ""
+                    d_lis.append(f"          <li><code>{d_date}</code> · {plat_part}{note_part}</li>")
+                d_lis_html = "\n".join(d_lis)
+                discussions_box = f"""
+      <section class="discussions-box" aria-label="Recorded discussions">
+        <strong>Recorded discussions ({len(rec_discussions)})</strong>
+        <ul>
+{d_lis_html}
+        </ul>
+      </section>"""
+
             discuss_block = ""
             if not is_pin and has_discuss:
                 d_href = f"{rel_root}discuss/?item={urllib.parse.quote(item_id)}"
+                plats = list(dict.fromkeys(str(d.get("platform") or "").strip() for d in rec_discussions if d.get("platform")))
+                plat_hint = f" ({', '.join(plats)})" if plats else ""
                 if it["role"] == "draft":
+                    copy_txt = (
+                        f"<strong>Working draft</strong> · {len(rec_discussions)} recorded discussion{'s' if len(rec_discussions) != 1 else ''}{html.escape(plat_hint)} — add a reaction, edge case, or question."
+                        if rec_discussions
+                        else "<strong>Working draft</strong> — Have a reaction, edge case, or question on this piece?"
+                    )
                     discuss_block = f"""
       <aside class="discuss-cta" aria-label="Discuss this draft">
-        <div class="discuss-cta-copy"><strong>Working draft</strong> — Have a reaction, edge case, or question on this piece?</div>
+        <div class="discuss-cta-copy">{copy_txt}</div>
         <a class="discuss-btn" href="{d_href}">Express interest or discuss &#8594;</a>
       </aside>"""
                 else:
+                    copy_txt = (
+                        f"<strong>{len(rec_discussions)} recorded discussion{'s' if len(rec_discussions) != 1 else ''}{html.escape(plat_hint)}</strong> — view the dated threads or add a reply."
+                        if rec_discussions
+                        else "Have a reaction, counterexample, or follow-up to share?"
+                    )
                     discuss_block = f"""
       <aside class="discuss-cta" aria-label="Discuss this piece">
-        <div class="discuss-cta-copy">Have a reaction, counterexample, or follow-up to share?</div>
+        <div class="discuss-cta-copy">{copy_txt}</div>
         <a class="discuss-btn secondary" href="{d_href}">Discuss or reply &#8594;</a>
       </aside>"""
             wm_block = ""
@@ -1406,6 +1469,7 @@ def main() -> None:
       {pair_block}
       {out_block}
       {bl_block}
+      {discussions_box}
       {discuss_block}
       {wm_block}
       {prov}
@@ -2020,6 +2084,20 @@ def main() -> None:
                 "substack_url": it.get("substack_url", ""),
                 "linkedin_url": it.get("linkedin_url", ""),
                 "facebook_url": it.get("facebook_url", ""),
+                "discussions": sorted(
+                    [
+                        {
+                            "date": str(d.get("date") or ""),
+                            "platform": str(d.get("platform") or ""),
+                            "url": str(d.get("url") or ""),
+                            "note": str(d.get("note") or ""),
+                        }
+                        for d in (it.get("discussions") or [])
+                        if isinstance(d, dict) and (d.get("url") or d.get("note"))
+                    ],
+                    key=lambda d: d["date"],
+                    reverse=True,
+                ),
             }
         discuss_payload = {
             "origin": origin,
@@ -2126,6 +2204,19 @@ def main() -> None:
           });
 
           var cards = [];
+          if (it.discussions && it.discussions.length) {
+            var dItems = it.discussions.map(function (d) {
+              var pLink = d.url
+                ? '<a href="' + esc(d.url) + '" target="_blank" rel="noopener noreferrer">' + esc(d.platform || "Discussion") + ' &#8599;</a>'
+                : esc(d.platform || "Discussion");
+              return '<li style="margin-bottom:0.4rem;"><code>' + esc(d.date || "undated") + '</code> · ' + pLink + (d.note ? ' — ' + esc(d.note) : '') + '</li>';
+            }).join("");
+            cards.push('<div class="discuss-card">' +
+              '<h2>Recorded discussions (' + it.discussions.length + ')</h2>' +
+              '<p>Preserved dates and summaries of reader conversations across platforms so durable threads do not vanish behind blurred timestamps.</p>' +
+              '<ul style="margin:0;padding-left:1.2rem;font-size:0.9rem;line-height:1.5;">' + dItems + '</ul>' +
+              '</div>');
+          }
           if (it.substack_url) {
             cards.push('<div class="discuss-card">' +
               '<h2>Comment directly on Substack</h2>' +

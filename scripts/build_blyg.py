@@ -467,7 +467,7 @@ article a.ext::after {
 @media print { .xref-preview { display: none; } }
 .site-header {
   border-bottom: 1px solid var(--border);
-  padding: 1.1rem 1.25rem;
+  padding: 0.95rem 1.25rem 0.85rem;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 .site-header-inner, main, .site-footer {
@@ -476,10 +476,15 @@ article a.ext::after {
 }
 .site-header-inner {
   display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.site-header-top {
+  display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 0.75rem 1.5rem;
+  gap: 0.5rem 1.4rem;
 }
 .site-brand {
   font-family: Georgia, serif;
@@ -492,11 +497,20 @@ article a.ext::after {
 .site-nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 1.05rem;
-  font-size: 0.88rem;
+  gap: 0.4rem 0.95rem;
+  font-size: 0.9rem;
 }
-.site-nav a { color: var(--muted); text-decoration: none; }
-.site-nav a:hover { color: var(--accent); text-decoration: underline; }
+.site-nav a { color: var(--ink); text-decoration: none; opacity: 0.86; }
+.site-nav a:hover { color: var(--accent); opacity: 1; text-decoration: underline; }
+.site-nav-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.85rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.site-nav-meta a { color: var(--muted); text-decoration: none; opacity: 0.85; }
+.site-nav-meta a:hover { color: var(--accent); opacity: 1; text-decoration: underline; }
 main { padding: 2.25rem 1.25rem 3.5rem; }
 .hero {
   margin-bottom: 2.25rem;
@@ -810,10 +824,14 @@ def page_shell(
 <body>
   <header class="site-header">
     <div class="site-header-inner">
-      <a class="site-brand" href="{home_href}">{html.escape(site['title'])}</a>
-      <nav class="site-nav" aria-label="Primary">
-        <a href="{home_href}">Start Here</a>{split_links}
-        <a href="{rel_root}archive/">Archive</a>
+      <div class="site-header-top">
+        <a class="site-brand" href="{home_href}">{html.escape(site['title'])}</a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="{home_href}">Start Here</a>{split_links}
+          <a href="{rel_root}archive/">Archive</a>
+        </nav>
+      </div>
+      <nav class="site-nav-meta" aria-label="Feeds and links">
         <a href="{rel_root}feed.xml">RSS</a>
         <a href="{rel_root}blyg.json">blyg.json</a>{ext_nav_links}
       </nav>

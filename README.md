@@ -79,7 +79,8 @@ To keep **Google Workspace** and **NotebookLM** connected without manual re-uplo
   - Set `"featured": true` on a small number of entry pairs to keep **Start Here** uncluttered.
   - Set `"role": "bridge"` on any published essays that connect your archive to your working drafts—they automatically appear in a top **Bridge Essays** spotlight on `/published/` without crowding your homepage.
 - **Synced Google NotebookLM intro links:** Set optional `"notebooklm_drafts_url"` and `"notebooklm_published_url"` in `blyg_manifest.json` to place clickable NotebookLM search links right inside the intro header of **Start Here**, **Drafts**, **Published**, and **Archive**.
-- **Webmention.io & `rel="me"` support:** Set optional `"webmention_endpoint"` and `"author_links"` in `blyg_manifest.json` to emit `<link rel="webmention">`, `<link rel="me">`, and the zero-dependency `webmention-render` widget on essay pages.
+- **Short `notes/` stream + Thicket-friendly `feed.xml`:** Add short dispatches (`notes/*.md` with `"role": "note"`) to surface a dedicated `/notes/` page and a `Notes` tab in the top navigation. In `feed.xml`, short notes (`≤ 450` words) appear **in full** so Blygger Studio and RSS subscribers can read and quote them right away, while long archive essays (`> 450` words) emit crisp excerpt cards (summary + opening paragraphs + link to the full piece). Every `/f/<slug>/` page and `items/*.json` protocol document always keeps 100% full text.
+- **Webmention.io, `rel="me"`, & custom top-nav links:** Set optional `"webmention_endpoint"`, `"author_links"`, and `"nav_links"` (e.g., Substack or LinkedIn) in `blyg_manifest.json` to emit `<link rel="webmention">`, `<link rel="me">`, the `webmention-render` widget, and external links in the top header.
 
 ### 5. Real-Time Private Local Preview Over Tailscale (`scripts/serve_live_blyg.py`)
 Public GitHub Pages deployments always take ~15–60 seconds (and only update when you commit and push). When you are actively revising drafts and want to read or listen to the live copy immediately on your phone or desktop, `scripts/serve_live_blyg.py` solves that cleanly:
@@ -174,5 +175,6 @@ Open `http://127.0.0.1:8788/` in your browser. Click between the two sample essa
 
 ## Credits & Protocol Links
 - **[Blygger Protocol](https://blygger.org/)**, **[Blygger Directory](https://blygger.com/)**, and **[Blygger Studio](https://github.com/blygger/blygger-studio)**
+- Inspired by **Ivo Velitchkov's** GitHub-hosted static blyg ([velitchkov.eu/blyg/](https://velitchkov.eu/blyg/)) showing that a full static Blyg works cleanly on GitHub Pages without running Cloudflare Workers
 - Built and maintained with **Google Antigravity**, **Google Workspace**, **Tailscale**, and **GitHub Pages**
 - License: MIT

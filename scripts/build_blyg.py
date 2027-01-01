@@ -398,6 +398,8 @@ main { padding: 2.25rem 1.25rem 3.5rem; }
 .badge-bridge { background: var(--accent-soft); color: var(--accent); }
 .badge-published { background: var(--accent-soft); color: var(--accent); }
 .badge-companion, .badge-draft { background: var(--border); color: var(--ink); }
+.badge-note { background: #e6f2ec; color: #1f5c3e; }
+@media (prefers-color-scheme: dark) { .badge-note { background: #1e3328; color: #8ad6ad; } }
 .pair-card h2 {
   margin: 0 0 0.4rem;
   font-size: 1.3rem;
@@ -527,6 +529,8 @@ def role_badge_html(role: str) -> str:
         return '<span class="badge badge-bridge">Bridge Essay</span>'
     if role == "published":
         return '<span class="badge badge-published">Published</span>'
+    if role == "note":
+        return '<span class="badge badge-note">Note</span>'
     return '<span class="badge badge-draft">Working Draft</span>'
 
 
@@ -537,6 +541,7 @@ def page_shell(
     rel_root: str,
     body_html: str,
     has_split_nav: bool,
+    has_notes: bool = False,
     extra_head: str = "",
 ) -> str:
     home_href = rel_root or "./"
@@ -552,8 +557,15 @@ def page_shell(
         f'\n  <script src="https://webmention.io/js/webmention-render.js" defer></script>'
     ) if wm else ""
     split_links = ""
+    if has_notes:
+        split_links += f'\n        <a href="{rel_root}notes/">Notes</a>'
     if has_split_nav:
-        split_links = f'\n        <a href="{rel_root}drafts/">Drafts</a>\n        <a href="{rel_root}published/">Published</a>'
+        split_links += f'\n        <a href="{rel_root}drafts/">Drafts</a>\n        <a href="{rel_root}published/">Published</a>'
+    ext_nav_links = "".join(
+        f'\n        <a href="{html.escape(lnk["url"], quote=True)}" target="_blank" rel="noopener noreferrer">{html.escape(lnk["label"])}</a>'
+        for lnk in site.get("nav_links", [])
+        if lnk.get("url") and lnk.get("label")
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -572,7 +584,7 @@ def page_shell(
         <a href="{home_href}">Start Here</a>{split_links}
         <a href="{rel_root}archive/">Archive</a>
         <a href="{rel_root}feed.xml">RSS</a>
-        <a href="{rel_root}blyg.json">blyg.json</a>
+        <a href="{rel_root}blyg.json">blyg.json</a>{ext_nav_links}
       </nav>
     </div>
   </header>
@@ -665,6 +677,8 @@ def main() -> None:
 
     latest_updated = max(it["updated"] for it in parsed_items)
     has_split_nav = len(parsed_items) > 12
+    notes_list = [it for it in parsed_items if it["role"] == "note"]
+    has_notes = len(notes_list) > 0
 
     # Pass 2: write JSON & HTML per item (with backlinks!)
     (out / "items").mkdir(parents=True, exist_ok=True)
@@ -779,6 +793,7 @@ def main() -> None:
                 rel_root="../../",
                 body_html=build_article("../../", is_pin=False),
                 has_split_nav=has_split_nav,
+                has_notes=has_notes,
                 extra_head=f'  <link rel="alternate" type="application/json" href="../../items/{item_id}.json">\n',
             ),
             encoding="utf-8",
@@ -792,6 +807,7 @@ def main() -> None:
                 rel_root="../../../",
                 body_html=build_article("../../../", is_pin=True),
                 has_split_nav=has_split_nav,
+                has_notes=has_notes,
                 extra_head=f'  <link rel="alternate" type="application/json" href="../../../items/{item_id}/v{ver}.json">\n',
             ),
             encoding="utf-8",
@@ -836,17 +852,45 @@ def main() -> None:
         json.dumps(archive_index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
+    def make_feed_description_html(it: dict) -> str:
+        # Short notes (role="note" or <=450w) land in full inside feed.xml so Blygger Studio readers can engage directly.
+        if it["role"] == "note" or it["words"] <= 450:
+            return it["html_abs"]
+        # Longer essays emit a crisp, scannable excerpt card (dek + opening 2 paragraphs + full-essay link).
+        # Full text always remains intact in items/{id}.json and on /f/{id}/.
+        parts: list[str] = []
+        if it["dek"]:
+            parts.append(f"<p><em>{html.escape(it['dek'])}</em></p>")
+        pre_h2 = re.split(r"<h2\b", it["html_abs"], maxsplit=1)[0]
+        paras = re.findall(r"<p\b[^>]*>.*?</p>", pre_h2, flags=re.S)
+        excerpt_words = 0
+        for p_html in paras:
+            plain = re.sub(r"<[^>]+>", " ", p_html).strip()
+            if not plain:
+                continue
+            parts.append(p_html)
+            excerpt_words += len(plain.split())
+            if len(parts) >= (3 if it["dek"] else 2) or excerpt_words >= 170:
+                break
+        item_url = f"{origin}f/{it['id']}/"
+        parts.append(
+            f'<p><a href="{html.escape(item_url, quote=True)}">'
+            f"Read the full essay ({it['read_min']} min read · {it['words']:,} words) →</a></p>"
+        )
+        return "\n".join(parts)
+
     # feed.xml (RSS 2.0 + blyg ns, 50-entry window per spec §2.6)
     rss_items: list[str] = []
     for it in sorted_items[:FEED_WINDOW]:
         item_id = it["id"]
         ver = int(it["version"])
+        feed_desc_html = make_feed_description_html(it)
         rss_items.append(
             f"""    <item>
       <guid isPermaLink="false">blyg:{item_id}:v{ver}</guid>
       <link>{origin}f/{item_id}/</link>
       <title>{escape_xml(it['title'])}</title>
-      <description>{cdata(it['html_abs'])}</description>
+      <description>{cdata(feed_desc_html)}</description>
       <pubDate>{rfc822(it['updated'])}</pubDate>
       <dc:creator>{escape_xml(site['author_name'])}</dc:creator>
       <blyg:id>{item_id}</blyg:id>
@@ -913,6 +957,17 @@ def main() -> None:
         <p>Modernized archive essays from 2025–2026, including {len(bridges)} bridge essays connecting the archive to the working drafts.</p>
       </a>
     </div>"""
+        if has_notes:
+            latest_n = sorted(notes_list, key=lambda x: x["updated"], reverse=True)[0]
+            browse_cards = f"""
+    <div class="section-label">Workbench Notes ({len(notes_list)}) — Short Thicket Dispatches</div>
+    <section class="pair-group">
+      <div class="pair-card">
+        <div class="badge-row">{role_badge_html('note')} <span>{html.escape(latest_n['date_str'] or latest_n['updated'][:10])}</span> · <span>{latest_n['words']:,} words</span> · <a href="notes/">All notes ({len(notes_list)}) →</a></div>
+        <h2><a href="f/{latest_n['id']}/">{html.escape(latest_n['title'])}</a></h2>
+        <p class="dek">{html.escape(latest_n['dek'])}</p>
+      </div>
+    </section>""" + browse_cards
 
     nb_drafts = site.get("notebooklm_drafts_url", "").strip()
     nb_pub = site.get("notebooklm_published_url", "").strip()
@@ -938,7 +993,7 @@ def main() -> None:
 {chr(10).join(pair_blocks)}{browse_cards}"""
 
     (out / "index.html").write_text(
-        page_shell(site=site, page_title=site["title"], rel_root="", body_html=home_body, has_split_nav=has_split_nav),
+        page_shell(site=site, page_title=site["title"], rel_root="", body_html=home_body, has_split_nav=has_split_nav, has_notes=has_notes),
         encoding="utf-8",
     )
 
@@ -987,7 +1042,7 @@ def main() -> None:
         d = out / subdir
         d.mkdir(parents=True, exist_ok=True)
         (d / "index.html").write_text(
-            page_shell(site=site, page_title=f"{heading} — {site['title']}", rel_root="../", body_html=body, has_split_nav=has_split_nav),
+            page_shell(site=site, page_title=f"{heading} — {site['title']}", rel_root="../", body_html=body, has_split_nav=has_split_nav, has_notes=has_notes),
             encoding="utf-8",
         )
 
@@ -1028,6 +1083,13 @@ def main() -> None:
             sorted(pub_list, key=lambda x: x["code"], reverse=True),
             spotlight_heading=f"Bridge Essays ({len(bridges)}) — Main Junctions Into the Working Drafts",
             spotlight_rows=sorted_bridges,
+        )
+    if has_notes:
+        write_listing_page(
+            "notes",
+            f"Workbench Notes ({len(notes_list)})",
+            "Short, quotable dispatches, revision notes, and open questions—published in full to RSS and linked directly into the deeper essays.",
+            sorted(notes_list, key=lambda x: x["updated"], reverse=True),
         )
 
     # Validate XML & JSON

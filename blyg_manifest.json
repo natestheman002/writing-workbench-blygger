@@ -18,7 +18,8 @@
     "webmention_endpoint": "",
     "notebooklm_drafts_url": "",
     "notebooklm_published_url": "",
-    "home_intro_html": ""
+    "home_intro_html": "",
+    "nav_links": []
   },
   "items": [
     {

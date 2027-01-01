@@ -220,7 +220,7 @@ def render_inline(
         link_slots.append(f'<a href="{url}"{ext_attrs}>{label}</a>')
         return f"\x00LINK{len(link_slots)-1}\x00"
 
-    t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link_sub, t)
+    t = re.sub(r"\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)", _link_sub, t)
     t = html.escape(t)
 
     t = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", t)

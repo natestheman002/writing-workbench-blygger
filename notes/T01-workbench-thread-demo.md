@@ -6,8 +6,8 @@
 
 ---
 
-A Blygger `thread` lives at `/t/<26-char-id>/` and can weave short fragments together without copy-pasting prose. For the plain-text foundation underneath this workflow, start with [[why-plain-text-first]].
+A Blygger `thread` lives at `/t/<26-char-id>/` and can weave short fragments together without copy-pasting prose. For the plain-text foundation underneath this workflow, start with [[3a2qapvczn5h0pbqyws3jddwrt]].
 
-![[keeping-short-notes-separate]]
+![[4svxf4ggfp18qxtacr7zh6mawc]]
 
 Any change to the transcluded note updates this thread on the very next build, while keeping its provenance link, backlinks, and JSON-LD references in sync.

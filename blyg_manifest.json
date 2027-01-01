@@ -24,7 +24,7 @@
   },
   "items": [
     {
-      "id": "why-plain-text-first",
+      "id": "3a2qapvczn5h0pbqyws3jddwrt",
       "source": "essays/01-why-plain-text-first.md",
       "code": "#01",
       "role": "bridge",
@@ -34,10 +34,11 @@
       "updated": "2026-12-30T10:00:00Z",
       "version": 1,
       "note": "Initial publication",
-      "featured": true
+      "featured": true,
+      "slug": "why-plain-text-first"
     },
     {
-      "id": "keeping-one-source-of-truth",
+      "id": "3fm3kat6j0nnv0x7mjecqkthpf",
       "source": "essays/02-keeping-one-source-of-truth.md",
       "code": "#02",
       "role": "companion",
@@ -46,17 +47,19 @@
       "created": "2026-12-30T10:05:00Z",
       "updated": "2026-12-30T10:05:00Z",
       "version": 1,
-      "note": "Initial publication"
+      "note": "Initial publication",
+      "slug": "keeping-one-source-of-truth"
     },
     {
-      "id": "keeping-short-notes-separate",
+      "id": "4svxf4ggfp18qxtacr7zh6mawc",
       "source": "notes/N01-keeping-short-notes-separate.md",
       "code": "N01",
       "role": "note",
       "created": "2026-12-31T16:00:00Z",
       "updated": "2026-12-31T16:00:00Z",
       "version": 1,
-      "note": "Sample workbench note on /notes/feed.xml"
+      "note": "Sample workbench note on /notes/feed.xml",
+      "slug": "keeping-short-notes-separate"
     },
     {
       "id": "01kdz8m4k9q2x7v3w5n6p8r1st",
@@ -67,7 +70,8 @@
       "created": "2026-12-31T22:55:00Z",
       "updated": "2026-12-31T22:55:00Z",
       "version": 1,
-      "note": "Sample 26-char thread with ![[id]] transclusion"
+      "note": "Sample 26-char thread with ![[id]] transclusion",
+      "slug": "01kdz8m4k9q2x7v3w5n6p8r1st"
     }
   ]
 }

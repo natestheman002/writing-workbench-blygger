@@ -33,19 +33,17 @@ HOPPER_EXCERPT_CHARS = 280
 CROCKFORD_B32 = "0123456789abcdefghjkmnpqrstvwxyz"
 
 
+BLYG_ID_RE = re.compile(r"^[0-7][0-9a-hjkmnp-tv-z]{25}$")
+
+
 def generate_blyg_id() -> str:
-    """Generate a 26-character Crockford base32 time-sortable Blygger 0.4 ID."""
-    ts_ms = int(time.time() * 1000)
-    rand80 = secrets.randbits(80)
-    ts_chars = []
-    for _ in range(10):
-        ts_chars.append(CROCKFORD_B32[ts_ms & 31])
-        ts_ms >>= 5
-    rnd_chars = []
-    for _ in range(16):
-        rnd_chars.append(CROCKFORD_B32[rand80 & 31])
-        rand80 >>= 5
-    return "".join(reversed(ts_chars)) + "".join(reversed(rnd_chars))
+    """Generate a Blygger 0.4 §5.1 ID: 128 random bits as 26 lowercase Crockford base32 chars."""
+    val = int.from_bytes(secrets.token_bytes(16), "big")
+    chars = []
+    for _ in range(26):
+        chars.append(CROCKFORD_B32[val & 31])
+        val >>= 5
+    return "".join(reversed(chars))
 
 
 def item_page_dir(it: dict) -> str:
@@ -53,7 +51,7 @@ def item_page_dir(it: dict) -> str:
 
 
 def item_rel_page(it: dict) -> str:
-    return f"{item_page_dir(it)}/{it['id']}/"
+    return f"{item_page_dir(it)}/{it.get('slug') or it['id']}/"
 
 
 def norm_title(s: str) -> str:
@@ -155,8 +153,9 @@ def preview_attrs_for(target_id: str, by_id: dict[str, dict] | None) -> str:
 
 def _target_href(href_root: str, target_id: str, by_id: dict[str, dict] | None) -> str:
     tgt = by_id.get(target_id) if by_id else None
-    pdir = item_page_dir(tgt) if tgt else "f"
-    return f"{href_root}{pdir}/{target_id}/"
+    if tgt:
+        return f"{href_root}{item_rel_page(tgt)}"
+    return f"{href_root}f/{target_id}/"
 
 
 def render_inline(
@@ -179,11 +178,12 @@ def render_inline(
     link_slots: list[str] = []
 
     def _bracket_sub(m: re.Match) -> str:
-        target_id = m.group(1).strip()
+        raw_ref = m.group(1).strip()
         custom_label = (m.group(2) or "").strip()
-        tgt = by_id.get(target_id) if by_id else None
+        tgt = by_id.get(raw_ref) if by_id else None
         if not tgt:
             return m.group(0)
+        target_id = tgt["id"]
         if linked_ids is not None:
             linked_ids.add(target_id)
         href = html.escape(_target_href(href_root, target_id, by_id), quote=True)
@@ -205,7 +205,9 @@ def render_inline(
                 if m_self:
                     break
         if m_self:
-            target_id = m_self.group(1)
+            raw_ref = m_self.group(1)
+            tgt = by_id.get(raw_ref) if by_id else None
+            target_id = tgt["id"] if tgt else raw_ref
             if linked_ids is not None:
                 linked_ids.add(target_id)
             href = html.escape(_target_href(href_root, target_id, by_id), quote=True)
@@ -278,9 +280,10 @@ def md_to_html(
             continue
         tm = TRANSCLUDE_RE.match(stripped)
         if tm and by_id:
-            target_id = tm.group(1).strip()
+            raw_ref = tm.group(1).strip()
             custom_label = (tm.group(2) or "").strip()
-            tgt = by_id.get(target_id)
+            tgt = by_id.get(raw_ref)
+            target_id = tgt["id"] if tgt else raw_ref
             if tgt and target_id not in stack:
                 if linked_ids is not None:
                     linked_ids.add(target_id)
@@ -1069,12 +1072,21 @@ def main() -> None:
 
     parsed_items: list[dict] = []
     by_id: dict[str, dict] = {}
+    by_ref: dict[str, dict] = {}
     for entry in cfg["items"]:
         raw = (root / entry["source"]).read_text(encoding="utf-8")
         rec = {**entry, **parse_essay(raw)}
         rec["kind"] = "thread" if rec.get("kind") == "thread" else "fragment"
+        rec["slug"] = (rec.get("slug") or rec["id"]).strip()
+        assert BLYG_ID_RE.fullmatch(rec["id"]), (
+            f"Item {rec['id']!r} ({rec['source']}) violates Blygger 0.4 §5.1: "
+            "id MUST be 128 random bits encoded as 26 lowercase Crockford base32 chars (first char 0-7). "
+            "Put readable URL names in 'slug'."
+        )
         parsed_items.append(rec)
         by_id[rec["id"]] = rec
+        by_ref[rec["id"]] = rec
+        by_ref[rec["slug"]] = rec
 
     # Build global title lookup map (full + short titles before ':')
     global_title_map: dict[str, tuple[str, str]] = {}
@@ -1096,9 +1108,9 @@ def main() -> None:
         tmap = title_map_without(it["id"])
         linked: set[str] = set()
         transcluded: list[str] = []
-        it["html_live"] = md_to_html(it["content_body"], tmap, "../../", linked, self_origins, by_id, True, transcluded, {it["id"]})
-        it["html_pin"] = md_to_html(it["content_body"], tmap, "../../../", None, self_origins, by_id, True, None, {it["id"]})
-        it["html_abs"] = md_to_html(it["content_body"], tmap, origin, None, self_origins, by_id, False, None, {it["id"]})
+        it["html_live"] = md_to_html(it["content_body"], tmap, "../../", linked, self_origins, by_ref, True, transcluded, {it["id"]})
+        it["html_pin"] = md_to_html(it["content_body"], tmap, "../../../", None, self_origins, by_ref, True, None, {it["id"]})
+        it["html_abs"] = md_to_html(it["content_body"], tmap, origin, None, self_origins, by_ref, False, None, {it["id"]})
         it["content_hash"] = "sha256:" + hashlib.sha256(it["content_md"].encode("utf-8")).hexdigest()
         valid_links = sorted(tid for tid in linked if tid in by_id)
         it["linked_ids"] = valid_links
@@ -1137,8 +1149,8 @@ def main() -> None:
             for raw_m in h.get("items", []):
                 if isinstance(raw_m, str):
                     raw_m = {"id": raw_m}
-                if raw_m.get("id") and raw_m["id"] in by_id:
-                    own_it = by_id[raw_m["id"]]
+                if raw_m.get("id") and raw_m["id"] in by_ref:
+                    own_it = by_ref[raw_m["id"]]
                     resolved_members.append({
                         "is_own": True,
                         "item": own_it,
@@ -1344,7 +1356,7 @@ def main() -> None:
                 json.dumps(pub_snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
             )
 
-        pair = by_id.get(it.get("pair_id", ""))
+        pair = by_ref.get(it.get("pair_id", ""))
         outs = sorted((by_id[tid] for tid in it["linked_ids"] if tid in by_id), key=lambda x: x["title"].lower())
         bls = sorted(backlinks.get(item_id, []), key=lambda x: x["title"].lower())
         dek_html = f'<p class="dek">{html.escape(it["dek"])}</p>' if it["dek"] else ""
@@ -1415,7 +1427,7 @@ def main() -> None:
 
             discuss_block = ""
             if not is_pin and has_discuss:
-                d_href = f"{rel_root}discuss/?item={urllib.parse.quote(item_id)}"
+                d_href = f"{rel_root}discuss/?item={urllib.parse.quote(it['slug'])}"
                 plats = list(dict.fromkeys(str(d.get("platform") or "").strip() for d in rec_discussions if d.get("platform")))
                 plat_hint = f" ({', '.join(plats)})" if plats else ""
                 if it["role"] == "draft":
@@ -1498,7 +1510,7 @@ def main() -> None:
             json_ld_obj["dcterms:references"] = [{"@id": f"{origin}{item_rel_page(by_id[tid])}"} for tid in it["linked_ids"]]
         json_ld_str = json.dumps(json_ld_obj, ensure_ascii=False).replace("</", "<\\/")
 
-        f_dir = out / item_page_dir(it) / item_id
+        f_dir = out / item_page_dir(it) / it["slug"]
         f_dir.mkdir(parents=True, exist_ok=True)
         (f_dir / "index.html").write_text(
             page_shell(
@@ -1697,7 +1709,7 @@ def main() -> None:
 
     pair_blocks: list[str] = []
     for b in featured_bridges:
-        c = by_id.get(b.get("pair_id", ""))
+        c = by_ref.get(b.get("pair_id", ""))
         c_html = ""
         if c:
             c_html = f"""
@@ -2071,8 +2083,9 @@ def main() -> None:
         discuss_items = {}
         for it in parsed_items:
             rel_p = item_rel_page(it)
-            discuss_items[it["id"]] = {
-                "id": it["id"],
+            discuss_items[it["slug"]] = {
+                "id": it["slug"],
+                "blyg_id": it["id"],
                 "code": it.get("code", ""),
                 "title": it["title"],
                 "dek": it["dek"],
@@ -2292,6 +2305,10 @@ def main() -> None:
         });
         var params = new URLSearchParams(window.location.search);
         var initial = params.get("item") || "";
+        if (initial && !items[initial]) {
+          var byBlygId = allList.find(function (x) { return x.blyg_id === initial; });
+          if (byBlygId) initial = byBlygId.id;
+        }
         if (initial && items[initial]) {
           sel.value = initial;
           renderItem(initial);
@@ -2325,6 +2342,8 @@ def main() -> None:
     assert bool(public_hoppers) == ("hoppers" in m)
     idx_data = json.loads((out / "items" / "index.json").read_text(encoding="utf-8"))
     assert len(idx_data["items"]) == len(essay_feed_items)
+    for row in idx_data["items"]:
+        assert BLYG_ID_RE.fullmatch(row["id"]), f"Non-conforming id in items/index.json: {row['id']}"
 
     all_files = sum(1 for p in out.rglob("*") if p.is_file())
     note_lbl = "note" if len(note_feed_items) == 1 else "notes"

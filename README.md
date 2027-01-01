@@ -187,3 +187,8 @@ Open `http://127.0.0.1:8788/` in your browser. Click between the two sample essa
 - Inspired by **Ivo Velitchkov's** GitHub-hosted static blyg ([velitchkov.eu/blyg/](https://velitchkov.eu/blyg/)) and [`blygoth`](https://github.com/kvistgaard/blygoth)—showing that a full static Blyg works cleanly on GitHub Pages without Cloudflare Workers, and inspiring the dashed internal-link styling, zero-fetch `preview.js` hover cards, and embedded JSON-LD link graph
 - Built and maintained with **Google Antigravity**, **Google Workspace**, **Tailscale**, and **GitHub Pages**
 - License: MIT
+
+### Blygger 0.4 §5.1 Identity vs. Readable URLs (`page`)
+
+- Every item's protocol `id` MUST be 128 random bits encoded as 26 lowercase Crockford base32 characters (mint one with `python3 scripts/build_blyg.py --new-id` and store it once in `blyg_manifest.json`).
+- Put human-readable URL names in the item's `slug` field—the generator writes readable permalinks to `page` (`f/<slug>/` or `t/<slug>/`) while emitting strictly compliant 26-char IDs across `items/index.json`, `items/<id>.json`, `feed.xml`, `links`, `transclusions`, and hopper `<guid>`s.

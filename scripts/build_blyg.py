@@ -2018,6 +2018,8 @@ def main() -> None:
                 "url": f"{origin}{rel_p}",
                 "paths": slug_to_paths.get(it["id"], []),
                 "substack_url": it.get("substack_url", ""),
+                "linkedin_url": it.get("linkedin_url", ""),
+                "facebook_url": it.get("facebook_url", ""),
             }
         discuss_payload = {
             "origin": origin,
@@ -2130,6 +2132,22 @@ def main() -> None:
               '<p>This piece is live on Substack—comments there notify ' + esc(data.author) + ' immediately and stay public alongside other readers.</p>' +
               '<div class="discuss-actions">' +
                 '<a class="discuss-btn" href="' + esc(it.substack_url.replace(/\/$/, "") + "/comments") + '" target="_blank" rel="noopener noreferrer">Open Substack comments &#8594;</a>' +
+              '</div></div>');
+          }
+          if (it.linkedin_url) {
+            cards.push('<div class="discuss-card">' +
+              '<h2>Join the LinkedIn discussion</h2>' +
+              '<p>Readers have already been discussing this essay on LinkedIn—add a comment or reaction directly on the thread.</p>' +
+              '<div class="discuss-actions">' +
+                '<a class="discuss-btn' + (it.substack_url ? ' secondary' : '') + '" href="' + esc(it.linkedin_url) + '" target="_blank" rel="noopener noreferrer">Open LinkedIn thread &#8594;</a>' +
+              '</div></div>');
+          }
+          if (it.facebook_url) {
+            cards.push('<div class="discuss-card">' +
+              '<h2>Join the Facebook discussion</h2>' +
+              '<p>This piece also has an active thread on Facebook.</p>' +
+              '<div class="discuss-actions">' +
+                '<a class="discuss-btn secondary" href="' + esc(it.facebook_url) + '" target="_blank" rel="noopener noreferrer">Open Facebook thread &#8594;</a>' +
               '</div></div>');
           }
           if (data.github_repo) {

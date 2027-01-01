@@ -77,7 +77,8 @@ To keep **Google Workspace** and **NotebookLM** connected without manual re-uplo
 - **Automatic hypertext cross-links, hover previews, & link graph (`preview.js` + JSON-LD):**
   - Both italicized essay-title mentions and explicit `https://<your-origin>/f/<slug>/` links automatically convert into relative `xref` links (so clicks stay inside whichever origin you are browsing—public GitHub Pages or private Tailscale preview!) and populate programmatic two-way **`References in this essay`** (outgoing) and **`Referenced by`** (incoming) boxes underneath every essay.
   - **Internal vs. external link clarity:** Internal essay links render with a **dashed underline** and carry build-time preview metadata so desktop hover (or keyboard focus) opens a lightweight, zero-fetch preview card (`preview.js`) showing the linked essay's title, dek, badge, and read time (while phone taps follow the link normally). External links render with a **solid underline** and subtle `↗`.
-  - **Machine-readable citation graph:** Every `items/<slug>.json` includes a `"links": [{"id": "..."}]` array of internal references, and every essay HTML page embeds `application/ld+json` (`schema.org` + `dcterms:references`) for search engines and personal knowledge graphs.
+  - **Multi-part threads (`/t/<id>/`), `![[id]]` transclusions, & 26-char IDs:** Mark any item `"kind": "thread"` in `blyg_manifest.json` to publish it at `/t/<id>/` with `<blyg:kind>thread</blyg:kind>`. Use `[[id]]` (or `[[id | label]]`) for inline bracket links and own-line `![[id]]` to transclude another fragment inline with provenance and automatic backlinks. Run `python3 scripts/build_blyg.py --new-id` to generate a standard 26-character Crockford base32 ID (`01k...`) for full native Blygger Studio interoperability while keeping long-form essays on readable slugs.
+  - **Machine-readable citation graph:** Every `items/<slug>.json` includes `"links"` and `"transclusions"` arrays of internal references, and every page embeds `application/ld+json` (`schema.org` + `dcterms:references`) for search engines and personal knowledge graphs.
 - **Split Navigation & Bridge Essays (`Start Here`, `Drafts`, `Published`, `Archive`):** Once a collection grows past 12 essays, `build_blyg.py` automatically enables split navigation with client-side search filtering:
   - Set `"featured": true` on a small number of entry pairs to keep **Start Here** uncluttered.
   - Set `"role": "bridge"` on any published essays that connect your archive to your working drafts—they automatically appear in a top **Bridge Essays** spotlight on `/published/` without crowding your homepage.
@@ -175,7 +176,7 @@ Open `http://127.0.0.1:8788/` in your browser. Click between the two sample essa
 | `blyg_manifest.json` | Declarative site config (origin, summary-card threshold, bridges, featured pairs, Webmention, NotebookLM links) and item list |
 | `examples/github-pages.yml` | GitHub Actions workflow for automatic GitHub Pages publishing |
 | `essays/01-*.md`, `02-*.md` | Two sample essays wired together to verify the build out of the box |
-| `notes/N01-*.md` | Sample short workbench note demonstrating the separate `/notes/` page and `/notes/feed.xml` |
+| `notes/N01-*.md`, `T01-*.md` | Sample short note and 26-char `/t/` thread demonstrating `/notes/feed.xml`, `[[id]]` links, and `![[id]]` transclusion |
 
 ---
 

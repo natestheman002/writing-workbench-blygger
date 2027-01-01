@@ -20,12 +20,38 @@ import html
 import json
 from pathlib import Path
 import re
+import secrets
 import shutil
+import time
 import xml.etree.ElementTree as ET
 
 
 NS_BLYG = "https://blygger.org/ns/0.1"
 FEED_WINDOW = 50
+CROCKFORD_B32 = "0123456789abcdefghjkmnpqrstvwxyz"
+
+
+def generate_blyg_id() -> str:
+    """Generate a 26-character Crockford base32 time-sortable Blygger 0.4 ID."""
+    ts_ms = int(time.time() * 1000)
+    rand80 = secrets.randbits(80)
+    ts_chars = []
+    for _ in range(10):
+        ts_chars.append(CROCKFORD_B32[ts_ms & 31])
+        ts_ms >>= 5
+    rnd_chars = []
+    for _ in range(16):
+        rnd_chars.append(CROCKFORD_B32[rand80 & 31])
+        rand80 >>= 5
+    return "".join(reversed(ts_chars)) + "".join(reversed(rnd_chars))
+
+
+def item_page_dir(it: dict) -> str:
+    return "t" if it.get("kind") == "thread" else "f"
+
+
+def item_rel_page(it: dict) -> str:
+    return f"{item_page_dir(it)}/{it['id']}/"
 
 
 def norm_title(s: str) -> str:
@@ -97,7 +123,9 @@ def parse_essay(raw: str) -> dict:
     }
 
 
-def role_label_text(role: str) -> str:
+def role_label_text(role: str, kind: str = "fragment") -> str:
+    if kind == "thread":
+        return "Thread"
     if role == "bridge":
         return "Bridge Essay"
     if role == "published":
@@ -113,7 +141,7 @@ def preview_attrs_for(target_id: str, by_id: dict[str, dict] | None) -> str:
     tgt = by_id.get(target_id)
     if not tgt:
         return ""
-    meta = f"{role_label_text(tgt['role'])} · {tgt['read_min']} min read · {tgt['words']:,} words"
+    meta = f"{role_label_text(tgt['role'], tgt.get('kind', 'fragment'))} · {tgt['read_min']} min read · {tgt['words']:,} words"
     parts = [
         f' data-preview-title="{html.escape(tgt["title"], quote=True)}"',
         f' data-preview-meta="{html.escape(meta, quote=True)}"',
@@ -123,13 +151,20 @@ def preview_attrs_for(target_id: str, by_id: dict[str, dict] | None) -> str:
     return "".join(parts)
 
 
+def _target_href(href_root: str, target_id: str, by_id: dict[str, dict] | None) -> str:
+    tgt = by_id.get(target_id) if by_id else None
+    pdir = item_page_dir(tgt) if tgt else "f"
+    return f"{href_root}{pdir}/{target_id}/"
+
+
 def render_inline(
     text: str,
     title_map: dict[str, tuple[str, str]],
-    href_prefix: str,
+    href_root: str,
     linked_ids: set[str] | None = None,
     self_origins: tuple[str, ...] = (),
     by_id: dict[str, dict] | None = None,
+    include_preview: bool = True,
 ) -> str:
     code_slots: list[str] = []
 
@@ -141,22 +176,38 @@ def render_inline(
 
     link_slots: list[str] = []
 
+    def _bracket_sub(m: re.Match) -> str:
+        target_id = m.group(1).strip()
+        custom_label = (m.group(2) or "").strip()
+        tgt = by_id.get(target_id) if by_id else None
+        if not tgt:
+            return m.group(0)
+        if linked_ids is not None:
+            linked_ids.add(target_id)
+        href = html.escape(_target_href(href_root, target_id, by_id), quote=True)
+        pattrs = preview_attrs_for(target_id, by_id) if include_preview else ""
+        label = html.escape(custom_label or tgt["title"])
+        link_slots.append(f'<a class="xref" href="{href}"{pattrs}>{label}</a>')
+        return f"\x00LINK{len(link_slots)-1}\x00"
+
+    t = re.sub(r"(?<!!)\[\[([A-Za-z0-9_-]+)(?:\s*\|\s*([^\]]+))?\]\]", _bracket_sub, t)
+
     def _link_sub(m: re.Match) -> str:
         label = html.escape(m.group(1))
         raw_url = m.group(2)
         m_self = None
         for orig in self_origins:
             base = orig.rstrip("/")
-            if base and raw_url.startswith(base + "/f/"):
-                m_self = re.match(r"^" + re.escape(base) + r"/f/([^/#?]+)/?$", raw_url)
+            if base and (raw_url.startswith(base + "/f/") or raw_url.startswith(base + "/t/")):
+                m_self = re.match(r"^" + re.escape(base) + r"/[ft]/([^/#?]+)/?$", raw_url)
                 if m_self:
                     break
         if m_self:
             target_id = m_self.group(1)
             if linked_ids is not None:
                 linked_ids.add(target_id)
-            href = html.escape(f"{href_prefix}{target_id}/", quote=True)
-            pattrs = preview_attrs_for(target_id, by_id)
+            href = html.escape(_target_href(href_root, target_id, by_id), quote=True)
+            pattrs = preview_attrs_for(target_id, by_id) if include_preview else ""
             link_slots.append(f'<a class="xref" href="{href}"{pattrs}>{label}</a>')
             return f"\x00LINK{len(link_slots)-1}\x00"
         url = html.escape(raw_url, quote=True)
@@ -180,8 +231,8 @@ def render_inline(
             target_id, _ = hit
             if linked_ids is not None:
                 linked_ids.add(target_id)
-            href = f"{href_prefix}{target_id}/"
-            pattrs = preview_attrs_for(target_id, by_id)
+            href = _target_href(href_root, target_id, by_id)
+            pattrs = preview_attrs_for(target_id, by_id) if include_preview else ""
             return f'<a class="xref" href="{html.escape(href, quote=True)}"{pattrs}><em>{inner}</em></a>'
         return f"<em>{inner}</em>"
 
@@ -194,18 +245,25 @@ def render_inline(
     return t
 
 
+TRANSCLUDE_RE = re.compile(r"^!\[\[([A-Za-z0-9_-]+)(?:\s*\|\s*([^\]]+))?\]\]$")
+
+
 def md_to_html(
     md_text: str,
     title_map: dict[str, tuple[str, str]],
-    href_prefix: str,
+    href_root: str,
     linked_ids: set[str] | None = None,
     self_origins: tuple[str, ...] = (),
     by_id: dict[str, dict] | None = None,
+    include_preview: bool = True,
+    transcluded_ids: list[str] | None = None,
+    _stack: set[str] | None = None,
 ) -> str:
     lines = md_text.splitlines()
     out: list[str] = []
     i = 0
     n = len(lines)
+    stack = _stack if _stack is not None else set()
 
     while i < n:
         stripped = lines[i].strip()
@@ -216,10 +274,45 @@ def md_to_html(
             out.append("<hr>")
             i += 1
             continue
+        tm = TRANSCLUDE_RE.match(stripped)
+        if tm and by_id:
+            target_id = tm.group(1).strip()
+            custom_label = (tm.group(2) or "").strip()
+            tgt = by_id.get(target_id)
+            if tgt and target_id not in stack:
+                if linked_ids is not None:
+                    linked_ids.add(target_id)
+                if transcluded_ids is not None and target_id not in transcluded_ids:
+                    transcluded_ids.append(target_id)
+                sub_tmap = {k: v for k, v in title_map.items() if v[0] != target_id}
+                inner_html = md_to_html(
+                    tgt["content_body"],
+                    sub_tmap,
+                    href_root,
+                    None,
+                    self_origins,
+                    by_id,
+                    include_preview,
+                    None,
+                    stack | {target_id},
+                )
+                href = html.escape(_target_href(href_root, target_id, by_id), quote=True)
+                pattrs = preview_attrs_for(target_id, by_id) if include_preview else ""
+                lbl = html.escape(custom_label or tgt["title"])
+                rlbl = html.escape(role_label_text(tgt["role"], tgt.get("kind", "fragment")))
+                dt = html.escape(tgt.get("date_str") or tgt["updated"][:10])
+                out.append(
+                    f'<figure class="transclusion" data-blyg-quote="{html.escape(target_id, quote=True)}">\n'
+                    f'  <div class="transclusion-body">\n{inner_html}\n  </div>\n'
+                    f'  <figcaption>Transcluded from <a class="xref" href="{href}"{pattrs}>{lbl}</a> · {rlbl} · {dt}</figcaption>\n'
+                    f'</figure>'
+                )
+                i += 1
+                continue
         hm = re.match(r"^(#{1,4})\s+(.+)$", stripped)
         if hm:
             lvl = min(4, len(hm.group(1)))
-            heading_html = render_inline(hm.group(2).strip(), title_map, href_prefix, linked_ids, self_origins, by_id)
+            heading_html = render_inline(hm.group(2).strip(), title_map, href_root, linked_ids, self_origins, by_id, include_preview)
             slug = re.sub(r"[^a-z0-9]+", "-", hm.group(2).lower()).strip("-")
             out.append(f'<h{lvl} id="{slug}">{heading_html}</h{lvl}>')
             i += 1
@@ -231,7 +324,7 @@ def md_to_html(
                 i += 1
             inner_paras = [p.strip() for p in "\n".join(q_lines).split("\n\n") if p.strip()]
             q_html = "".join(
-                f"<p>{render_inline(p.replace(chr(10), ' '), title_map, href_prefix, linked_ids, self_origins, by_id)}</p>"
+                f"<p>{render_inline(p.replace(chr(10), ' '), title_map, href_root, linked_ids, self_origins, by_id, include_preview)}</p>"
                 for p in inner_paras
             )
             out.append(f"<blockquote>{q_html}</blockquote>")
@@ -240,7 +333,7 @@ def md_to_html(
             items: list[str] = []
             while i < n and re.match(r"^[-*]\s+", lines[i].strip()):
                 item_txt = re.sub(r"^[-*]\s+", "", lines[i].strip())
-                items.append(f"<li>{render_inline(item_txt, title_map, href_prefix, linked_ids, self_origins, by_id)}</li>")
+                items.append(f"<li>{render_inline(item_txt, title_map, href_root, linked_ids, self_origins, by_id, include_preview)}</li>")
                 i += 1
             out.append("<ul>\n" + "\n".join(items) + "\n</ul>")
             continue
@@ -248,7 +341,7 @@ def md_to_html(
             items = []
             while i < n and re.match(r"^\d+\.\s+", lines[i].strip()):
                 item_txt = re.sub(r"^\d+\.\s+", "", lines[i].strip())
-                items.append(f"<li>{render_inline(item_txt, title_map, href_prefix, linked_ids, self_origins, by_id)}</li>")
+                items.append(f"<li>{render_inline(item_txt, title_map, href_root, linked_ids, self_origins, by_id, include_preview)}</li>")
                 i += 1
             out.append("<ol>\n" + "\n".join(items) + "\n</ol>")
             continue
@@ -258,6 +351,7 @@ def md_to_html(
             if (
                 not s
                 or s == "---"
+                or TRANSCLUDE_RE.match(s)
                 or s.startswith("#")
                 or s.startswith(">")
                 or re.match(r"^[-*]\s+", s)
@@ -266,7 +360,7 @@ def md_to_html(
                 break
             p_lines.append(s)
             i += 1
-        out.append(f"<p>{render_inline(' '.join(p_lines), title_map, href_prefix, linked_ids, self_origins, by_id)}</p>")
+        out.append(f"<p>{render_inline(' '.join(p_lines), title_map, href_root, linked_ids, self_origins, by_id, include_preview)}</p>")
 
     return "\n".join(out)
 
@@ -475,7 +569,29 @@ main { padding: 2.25rem 1.25rem 3.5rem; }
 .badge-published { background: var(--accent-soft); color: var(--accent); }
 .badge-companion, .badge-draft { background: var(--border); color: var(--ink); }
 .badge-note { background: #e6f2ec; color: #1f5c3e; }
-@media (prefers-color-scheme: dark) { .badge-note { background: #1e3328; color: #8ad6ad; } }
+.badge-thread { background: #e5ecf6; color: #244b7a; }
+@media (prefers-color-scheme: dark) {
+  .badge-note { background: #1e3328; color: #8ad6ad; }
+  .badge-thread { background: #1c293a; color: #8bb8f0; }
+}
+figure.transclusion {
+  margin: 1.5rem 0;
+  padding: 1.05rem 1.25rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+}
+figure.transclusion .transclusion-body > :first-child { margin-top: 0; }
+figure.transclusion .transclusion-body > :last-child { margin-bottom: 0; }
+figure.transclusion figcaption {
+  margin-top: 0.75rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--border);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
 .pair-card h2 {
   margin: 0 0 0.4rem;
   font-size: 1.3rem;
@@ -603,7 +719,9 @@ article hr {
 """
 
 
-def role_badge_html(role: str) -> str:
+def role_badge_html(role: str, kind: str = "fragment") -> str:
+    if kind == "thread":
+        return '<span class="badge badge-thread">Thread</span>'
     if role == "bridge":
         return '<span class="badge badge-bridge">Bridge Essay</span>'
     if role == "published":
@@ -789,7 +907,11 @@ def main() -> None:
     ap.add_argument("--manifest", default="blyg_manifest.json")
     ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "dist_blyg"))
     ap.add_argument("--origin", default=None)
+    ap.add_argument("--new-id", action="store_true", help="Print a fresh 26-char Crockford base32 Blygger ID and exit")
     args = ap.parse_args()
+    if args.new_id:
+        print(generate_blyg_id())
+        return
 
     root = Path(args.root)
     out = Path(args.out)
@@ -806,6 +928,7 @@ def main() -> None:
     for entry in cfg["items"]:
         raw = (root / entry["source"]).read_text(encoding="utf-8")
         rec = {**entry, **parse_essay(raw)}
+        rec["kind"] = "thread" if rec.get("kind") == "thread" else "fragment"
         parsed_items.append(rec)
         by_id[rec["id"]] = rec
 
@@ -828,12 +951,14 @@ def main() -> None:
     for it in parsed_items:
         tmap = title_map_without(it["id"])
         linked: set[str] = set()
-        it["html_live"] = md_to_html(it["content_body"], tmap, "../", linked, self_origins, by_id)
-        it["html_pin"] = md_to_html(it["content_body"], tmap, "../../", None, self_origins, by_id)
-        it["html_abs"] = md_to_html(it["content_body"], tmap, f"{origin}f/", None, self_origins, None)
+        transcluded: list[str] = []
+        it["html_live"] = md_to_html(it["content_body"], tmap, "../../", linked, self_origins, by_id, True, transcluded, {it["id"]})
+        it["html_pin"] = md_to_html(it["content_body"], tmap, "../../../", None, self_origins, by_id, True, None, {it["id"]})
+        it["html_abs"] = md_to_html(it["content_body"], tmap, origin, None, self_origins, by_id, False, None, {it["id"]})
         it["content_hash"] = "sha256:" + hashlib.sha256(it["content_md"].encode("utf-8")).hexdigest()
         valid_links = sorted(tid for tid in linked if tid in by_id)
         it["linked_ids"] = valid_links
+        it["transcluded_ids"] = [tid for tid in transcluded if tid in by_id]
         total_xrefs += len(valid_links)
         for tid in valid_links:
             backlinks[tid].append(it)
@@ -854,8 +979,8 @@ def main() -> None:
 
     def make_essay_card(it: dict) -> tuple[str, str]:
         """Build a concise, Thicket-friendly summary card (Markdown + HTML) linking to the full essay page."""
-        item_url = f"{origin}f/{it['id']}/"
-        if it["role"] == "note" or it["words"] <= card_threshold:
+        item_url = f"{origin}{item_rel_page(it)}"
+        if it["role"] == "note" or it["kind"] == "thread" or it["words"] <= card_threshold:
             return it["content_md"], it["html_abs"]
 
         # Extract opening 1-2 real body prose paragraphs from content_md (after the header/dek --- divider)
@@ -927,12 +1052,15 @@ def main() -> None:
         it["card_hash"] = card_hash
 
         links_list = [{"id": tid} for tid in it["linked_ids"]]
+        trans_list = [{"id": tid} for tid in it["transcluded_ids"]]
+        rel_page = item_rel_page(it)
+        kind = it["kind"]
         item_json = {
             "blyg": site["protocol_version"],
             "id": item_id,
-            "kind": "fragment",
+            "kind": kind,
             "origin": origin,
-            "page": f"f/{item_id}/",
+            "page": rel_page,
             "author": author_obj,
             "created": it["created"],
             "updated": it["updated"],
@@ -942,12 +1070,13 @@ def main() -> None:
             "content_hash": card_hash,
             "media": [],
             **({"links": links_list} if links_list else {}),
+            **({"transclusions": trans_list} if trans_list else {}),
             "changelog": changelog,
         }
         pinned_json = {
             "blyg": site["protocol_version"],
             "id": item_id,
-            "kind": "fragment",
+            "kind": kind,
             "version": ver,
             "at": it["updated"],
             "note": it["note"],
@@ -958,6 +1087,7 @@ def main() -> None:
             "content_html": card_html,
             "content_hash": card_hash,
             **({"links": links_list} if links_list else {}),
+            **({"transclusions": trans_list} if trans_list else {}),
         }
         (out / "items" / f"{item_id}.json").write_text(
             json.dumps(item_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -973,7 +1103,6 @@ def main() -> None:
         dek_html = f'<p class="dek">{html.escape(it["dek"])}</p>' if it["dek"] else ""
 
         def build_article(rel_root: str, is_pin: bool) -> str:
-            link_prefix = "../../" if is_pin else "../"
             pin_banner = (
                 f'<div class="pin-banner">Pinned immutable snapshot <strong>v{ver}</strong> ({html.escape(it["updated"][:10])}). <a href="../">View live item</a></div>'
                 if is_pin
@@ -984,12 +1113,12 @@ def main() -> None:
                 pair_block = f"""
       <aside class="companion-callout">
         <strong>{html.escape(it.get('pair_label', 'Paired piece'))}</strong>
-        <a class="xref" href="{link_prefix}{pair['id']}/"{preview_attrs_for(pair['id'], by_id)}>{html.escape(pair['title'])}</a> — {html.escape(pair['dek'])}
+        <a class="xref" href="{rel_root}{item_rel_page(pair)}"{preview_attrs_for(pair['id'], by_id)}>{html.escape(pair['title'])}</a> — {html.escape(pair['dek'])}
       </aside>"""
             out_block = ""
             if outs:
                 out_lis = "".join(
-                    f'<li><a class="xref" href="{link_prefix}{o["id"]}/"{preview_attrs_for(o["id"], by_id)}>{html.escape(o["title"])}</a></li>'
+                    f'<li><a class="xref" href="{rel_root}{item_rel_page(o)}"{preview_attrs_for(o["id"], by_id)}>{html.escape(o["title"])}</a></li>'
                     for o in outs
                 )
                 out_block = f"""
@@ -1000,7 +1129,7 @@ def main() -> None:
             bl_block = ""
             if bls:
                 bl_lis = "".join(
-                    f'<li><a class="xref" href="{link_prefix}{b["id"]}/"{preview_attrs_for(b["id"], by_id)}>{html.escape(b["title"])}</a></li>'
+                    f'<li><a class="xref" href="{rel_root}{item_rel_page(b)}"{preview_attrs_for(b["id"], by_id)}>{html.escape(b["title"])}</a></li>'
                     for b in bls
                 )
                 bl_block = f"""
@@ -1010,7 +1139,7 @@ def main() -> None:
       </aside>"""
             wm_block = ""
             if not is_pin and site.get("webmention_endpoint", "").strip():
-                wm_target = f"{origin}f/{item_id}/"
+                wm_target = f"{origin}{rel_page}"
                 wm_block = f"""
       <section class="webmentions-box" aria-label="Webmentions and external transclusions">
         <div data-webmention-target="{html.escape(wm_target, quote=True)}"></div>
@@ -1019,14 +1148,14 @@ def main() -> None:
       <section class="provenance-box" aria-label="Version history and protocol links">
         <div><strong>Version {ver}</strong> · Updated {html.escape(it['updated'][:10])} · {it['words']:,} words ({it['read_min']} min read)</div>
         <ul>
-          <li><code>v{ver}</code> — {html.escape(it['note'])} (<a href="{rel_root}f/{item_id}/v{ver}/">pinned HTML</a> · <a href="{rel_root}items/{item_id}/v{ver}.json">pinned JSON</a>)</li>
+          <li><code>v{ver}</code> — {html.escape(it['note'])} (<a href="{rel_root}{rel_page}v{ver}/">pinned HTML</a> · <a href="{rel_root}items/{item_id}/v{ver}.json">pinned JSON</a>)</li>
           <li>Protocol item document: <a href="{rel_root}items/{item_id}.json">items/{item_id}.json</a> · Hash: <code>{it['content_hash'][:23]}…</code></li>
         </ul>
       </section>"""
             return f"""    {pin_banner}
     <article>
       <header>
-        <div class="badge-row">{role_badge_html(it['role'])} <span>{html.escape(it['date_str'] or it['updated'][:10])}</span> · <span>{it['read_min']} min read</span> · <span>v{ver}</span></div>
+        <div class="badge-row">{role_badge_html(it['role'], kind)} <span>{html.escape(it['date_str'] or it['updated'][:10])}</span> · <span>{it['read_min']} min read</span> · <span>v{ver}</span></div>
         <h1>{html.escape(it['title'])}</h1>
         {dek_html}
       </header>
@@ -1038,7 +1167,7 @@ def main() -> None:
       {prov}
     </article>"""
 
-        item_abs_url = f"{origin}f/{item_id}/"
+        item_abs_url = f"{origin}{rel_page}"
         json_ld_obj: dict = {
             "@context": {
                 "@vocab": "https://schema.org/",
@@ -1058,10 +1187,10 @@ def main() -> None:
         if it["dek"]:
             json_ld_obj["description"] = it["dek"]
         if it["linked_ids"]:
-            json_ld_obj["dcterms:references"] = [{"@id": f"{origin}f/{tid}/"} for tid in it["linked_ids"]]
+            json_ld_obj["dcterms:references"] = [{"@id": f"{origin}{item_rel_page(by_id[tid])}"} for tid in it["linked_ids"]]
         json_ld_str = json.dumps(json_ld_obj, ensure_ascii=False).replace("</", "<\\/")
 
-        f_dir = out / "f" / item_id
+        f_dir = out / item_page_dir(it) / item_id
         f_dir.mkdir(parents=True, exist_ok=True)
         (f_dir / "index.html").write_text(
             page_shell(
@@ -1126,7 +1255,7 @@ def main() -> None:
         "items": [
             {
                 "id": it["id"],
-                "kind": "fragment",
+                "kind": it["kind"],
                 "created": it["created"],
                 "updated": it["updated"],
                 "version": int(it["version"]),
@@ -1146,13 +1275,13 @@ def main() -> None:
             rss_items.append(
                 f"""    <item>
       <guid isPermaLink="false">blyg:{item_id}:v{ver}</guid>
-      <link>{origin}f/{item_id}/</link>
+      <link>{origin}{item_rel_page(it)}</link>
       <title>{escape_xml(it['title'])}</title>
       <description>{cdata(it['card_html'])}</description>
       <pubDate>{rfc822(it['updated'])}</pubDate>
       <dc:creator>{escape_xml(site['author_name'])}</dc:creator>
       <blyg:id>{item_id}</blyg:id>
-      <blyg:kind>fragment</blyg:kind>
+      <blyg:kind>{it['kind']}</blyg:kind>
       <blyg:version>{ver}</blyg:version>
       <blyg:created>{it['created']}</blyg:created>
       <blyg:item>{origin}items/{item_id}.json</blyg:item>
@@ -1209,15 +1338,15 @@ def main() -> None:
         if c:
             c_html = f"""
       <div class="pair-card">
-        <div class="badge-row">{role_badge_html(c['role'])} <span>{c['words']:,} words · {c['read_min']} min read</span> · <span>v{c['version']}</span></div>
-        <h2><a href="f/{c['id']}/">{html.escape(c['title'])}</a></h2>
+        <div class="badge-row">{role_badge_html(c['role'], c['kind'])} <span>{c['words']:,} words · {c['read_min']} min read</span> · <span>v{c['version']}</span></div>
+        <h2><a href="{item_rel_page(c)}">{html.escape(c['title'])}</a></h2>
         <p class="dek">{html.escape(c['dek'])}</p>
       </div>"""
         pair_blocks.append(
             f"""    <section class="pair-group">
       <div class="pair-card">
-        <div class="badge-row">{role_badge_html(b['role'])} <span>{b['words']:,} words · {b['read_min']} min read</span> · <span>v{b['version']}</span></div>
-        <h2><a href="f/{b['id']}/">{html.escape(b['title'])}</a></h2>
+        <div class="badge-row">{role_badge_html(b['role'], b['kind'])} <span>{b['words']:,} words · {b['read_min']} min read</span> · <span>v{b['version']}</span></div>
+        <h2><a href="{item_rel_page(b)}">{html.escape(b['title'])}</a></h2>
         <p class="dek">{html.escape(b['dek'])}</p>
       </div>{c_html}
     </section>"""
@@ -1243,8 +1372,8 @@ def main() -> None:
     <div class="section-label">Workbench Notes ({len(notes_list)}) — Short Thicket Dispatches</div>
     <section class="pair-group">
       <div class="pair-card">
-        <div class="badge-row">{role_badge_html('note')} <span>{html.escape(latest_n['date_str'] or latest_n['updated'][:10])}</span> · <span>{latest_n['words']:,} words</span> · <a href="notes/">All notes ({len(notes_list)}) →</a></div>
-        <h2><a href="f/{latest_n['id']}/">{html.escape(latest_n['title'])}</a></h2>
+        <div class="badge-row">{role_badge_html('note', latest_n['kind'])} <span>{html.escape(latest_n['date_str'] or latest_n['updated'][:10])}</span> · <span>{latest_n['words']:,} words</span> · <a href="notes/">All notes ({len(notes_list)}) →</a></div>
+        <h2><a href="{item_rel_page(latest_n)}">{html.escape(latest_n['title'])}</a></h2>
         <p class="dek">{html.escape(latest_n['dek'])}</p>
       </div>
     </section>""" + browse_cards
@@ -1284,8 +1413,8 @@ def main() -> None:
             bl_txt = f" · <span>{bl_cnt} backlink{'s' if bl_cnt != 1 else ''}</span>" if bl_cnt else ""
             rows_html.append(
                 f"""      <li>
-        <div class="badge-row">{role_badge_html(it['role'])} <span>{html.escape(it['code'])}</span> · <span>{it['words']:,} words</span>{bl_txt} · <a href="../items/{it['id']}.json">JSON</a></div>
-        <a class="title" href="../f/{it['id']}/">{html.escape(it['title'])}</a>
+        <div class="badge-row">{role_badge_html(it['role'], it['kind'])} <span>{html.escape(it['code'])}</span> · <span>{it['words']:,} words</span>{bl_txt} · <a href="../items/{it['id']}.json">JSON</a></div>
+        <a class="title" href="../{item_rel_page(it)}">{html.escape(it['title'])}</a>
         <p class="dek">{html.escape(it['dek'])}</p>
       </li>"""
             )

@@ -11,7 +11,7 @@
         "url": "https://github.com/yourname"
       }
     ],
-    "generator": "writing-workbench-blygger/0.3.0",
+    "generator": "writing-workbench-blygger/0.4.0",
     "generator_url": "https://github.com/natestheman002/writing-workbench-blygger",
     "protocol_version": "0.4",
     "protocol_level": 2,
@@ -57,6 +57,17 @@
       "updated": "2026-12-31T16:00:00Z",
       "version": 1,
       "note": "Sample workbench note on /notes/feed.xml"
+    },
+    {
+      "id": "01kdz8m4k9q2x7v3w5n6p8r1st",
+      "source": "notes/T01-workbench-thread-demo.md",
+      "code": "T01",
+      "role": "note",
+      "kind": "thread",
+      "created": "2026-12-31T22:55:00Z",
+      "updated": "2026-12-31T22:55:00Z",
+      "version": 1,
+      "note": "Sample 26-char thread with ![[id]] transclusion"
     }
   ]
 }

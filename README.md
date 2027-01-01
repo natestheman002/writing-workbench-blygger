@@ -79,7 +79,9 @@ To keep **Google Workspace** and **NotebookLM** connected without manual re-uplo
   - Set `"featured": true` on a small number of entry pairs to keep **Start Here** uncluttered.
   - Set `"role": "bridge"` on any published essays that connect your archive to your working drafts—they automatically appear in a top **Bridge Essays** spotlight on `/published/` without crowding your homepage.
 - **Synced Google NotebookLM intro links:** Set optional `"notebooklm_drafts_url"` and `"notebooklm_published_url"` in `blyg_manifest.json` to place clickable NotebookLM search links right inside the intro header of **Start Here**, **Drafts**, **Published**, and **Archive**.
-- **Short `notes/` stream + Thicket-friendly `feed.xml`:** Add short dispatches (`notes/*.md` with `"role": "note"`) to surface a dedicated `/notes/` page and a `Notes` tab in the top navigation. In `feed.xml`, short notes (`≤ 450` words) appear **in full** so Blygger Studio and RSS subscribers can read and quote them right away, while long archive essays (`> 450` words) emit crisp excerpt cards (summary + opening paragraphs + link to the full piece). Every `/f/<slug>/` page and `items/*.json` protocol document always keeps 100% full text.
+- **Scannable summary-card essay feed (`items/*.json` + `feed.xml`) + separate `/notes/feed.xml`:**
+  - **Essays (`> 350` words by default, configurable via `"feed_card_word_threshold"`):** Every `/f/<slug>/` page and pinned `/f/<slug>/v1/` snapshot keeps **100% full essay text**, while both Level-2 `items/<slug>.json` (which Blygger Studio reads) and `feed.xml` emit crisp **~95–145 word summary cards** (title, dek, opening 1–2 paragraphs, and a bold **`Read the full essay (X min read · Y words) →`** link back to GitHub Pages). Subscribers see readable cards instead of multi-thousand-word walls of text.
+  - **Short notes (`notes/*.md` with `"role": "note"`):** Kept cleanly separated from `items/index.json` and the main `feed.xml` so short notes never crowd the essay feed—published in full on `/notes/` with their own standalone RSS feed at `/notes/feed.xml`.
 - **Webmention.io, `rel="me"`, & custom top-nav links:** Set optional `"webmention_endpoint"`, `"author_links"`, and `"nav_links"` (e.g., Substack or LinkedIn) in `blyg_manifest.json` to emit `<link rel="webmention">`, `<link rel="me">`, the `webmention-render` widget, and external links in the top header.
 
 ### 5. Real-Time Private Local Preview Over Tailscale (`scripts/serve_live_blyg.py`)
@@ -90,7 +92,7 @@ Public GitHub Pages deployments always take ~15–60 seconds (and only update wh
   tailscale serve --bg --https=443 http://127.0.0.1:8788
   ```
 - **Installable phone app icon (PWA):** Drop a `manifest.webmanifest`, `icon-192.png`, and `icon-512.png` into `assets_pwa/` and `serve_live_blyg.py` automatically injects the PWA tags into `dist_blyg_local/`, letting you tap **"Add to Home Screen"** on Android/iOS for one-tap access to your live local archive.
-- **Zero origin clash:** Because `dist_blyg_local` is built with `--origin https://your-machine.your-tailnet.ts.net` while `dist_blyg` is built with `--origin https://yourname.github.io`, your public site stays strictly on GitHub Pages while your private preview stays strictly on Tailscale—with working relative cross-links on both.
+- **Zero origin clash (+ optional private Studio shortcut):** Because `dist_blyg_local` is built with `--origin https://your-machine.your-tailnet.ts.net` while `dist_blyg` is built with `--origin https://yourname.github.io`, your public site stays strictly on GitHub Pages while your private preview stays strictly on Tailscale—with working relative cross-links on both. Pass optional `--studio-url https://your-studio-host/studio` to inject a private **Blygger Studio** link into your local top navigation bar without ever touching the public GitHub Pages build.
 
 ### 6. Optional: Home Workstation & Self-Hosted Blygger Studio
 You **do not** need extra hardware to copy this setup—everything above runs on a single laptop with a free GitHub account. If you already run home hardware and want to scale further:
@@ -159,17 +161,18 @@ Open `http://127.0.0.1:8788/` in your browser. Click between the two sample essa
 
 | Path | Purpose |
 |---|---|
-| `scripts/build_blyg.py` | Zero-dependency Blygger 0.4 static site generator (dual-origin relative cross-links, backlinks, pinned snapshots, Bridge Essays spotlight, NotebookLM intros, Webmention.io) |
-| `scripts/serve_live_blyg.py` | Zero-cache, auto-rebuilding local preview server (ideal behind `tailscale serve` as an installable phone PWA) |
+| `scripts/build_blyg.py` | Zero-dependency Blygger 0.4 static site generator (summary-card `items/*.json` + `feed.xml`, full `/f/<slug>/` pages, separate `/notes/feed.xml`, dual-origin relative cross-links, backlinks, pinned snapshots, Bridge Essays spotlight, NotebookLM intros, Webmention.io) |
+| `scripts/serve_live_blyg.py` | Zero-cache, auto-rebuilding local preview server (ideal behind `tailscale serve` as an installable phone PWA, with optional private `--studio-url` nav injection) |
 | `scripts/style_check.py` | Read-only deterministic Style Guide & TTS linter |
 | `scripts/sync_all_surfaces.py` | Unified sync: date rolling → style gate → `.txt` export → compiled Google Doc Markdown → Blyg rebuild |
 | `scripts/push_gdocs_plan.py` | Pushes staged compiled Markdown into existing Google Docs via Antigravity's `gdocs` CLI |
 | `STYLE_GUIDE.example.md` | Starter human-readable style guide |
 | `manifest/style_rules.json` | Machine-checked tic/jargon/inline-credit/TTS rules |
 | `manifest/sync_targets.example.json` | Template mapping essays to Google Docs and export folders |
-| `blyg_manifest.json` | Declarative site config (origin, bridges, featured pairs, Webmention, NotebookLM links) and essay list |
+| `blyg_manifest.json` | Declarative site config (origin, summary-card threshold, bridges, featured pairs, Webmention, NotebookLM links) and item list |
 | `examples/github-pages.yml` | GitHub Actions workflow for automatic GitHub Pages publishing |
 | `essays/01-*.md`, `02-*.md` | Two sample essays wired together to verify the build out of the box |
+| `notes/N01-*.md` | Sample short workbench note demonstrating the separate `/notes/` page and `/notes/feed.xml` |
 
 ---
 

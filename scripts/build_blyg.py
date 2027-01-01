@@ -676,9 +676,71 @@ def main() -> None:
     (out / "style.css").write_text(STYLE_CSS, encoding="utf-8")
 
     latest_updated = max(it["updated"] for it in parsed_items)
+    essay_latest = max((it["updated"] for it in parsed_items if it["role"] != "note"), default=latest_updated)
     has_split_nav = len(parsed_items) > 12
     notes_list = [it for it in parsed_items if it["role"] == "note"]
     has_notes = len(notes_list) > 0
+    card_threshold = int(site.get("feed_card_word_threshold", 350))
+
+    def make_essay_card(it: dict) -> tuple[str, str]:
+        """Build a concise, Thicket-friendly summary card (Markdown + HTML) linking to the full essay page."""
+        item_url = f"{origin}f/{it['id']}/"
+        if it["role"] == "note" or it["words"] <= card_threshold:
+            return it["content_md"], it["html_abs"]
+
+        # Extract opening 1-2 real body prose paragraphs from content_md (after the header/dek --- divider)
+        md_body = it["content_md"]
+        if "\n---\n" in md_body:
+            md_body = md_body.split("\n---\n", 1)[1]
+        md_body = re.split(r"\n(?:##\s+|---\s*\n)", md_body, maxsplit=1)[0]
+        raw_paras = [p.strip() for p in re.split(r"\n\s*\n", md_body.strip()) if p.strip()]
+        dek_norm = it["dek"].strip()
+        chosen_md: list[str] = []
+        wc = 0
+        for p in raw_paras:
+            if p.startswith(("#", "---", "|", ">", "- ", "* ")):
+                continue
+            if p.startswith("*") and p.endswith("*") and p.count("*") == 2:
+                continue
+            plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", p)
+            plain = re.sub(r"[*_`]", "", plain).strip()
+            if plain == dek_norm or len(plain.split()) < 8:
+                continue
+            chosen_md.append(p)
+            wc += len(plain.split())
+            if len(chosen_md) >= 2 or wc >= 115:
+                break
+
+        md_parts: list[str] = [f"# {it['title']}"]
+        if it["dek"]:
+            md_parts.append(f"*{it['dek']}*")
+        md_parts.extend(chosen_md)
+        md_parts.append(f"**[Read the full essay ({it['read_min']} min read · {it['words']:,} words) →]({item_url})**")
+        card_md = "\n\n".join(md_parts)
+
+        # Matching crisp HTML card
+        html_parts: list[str] = []
+        if it["dek"]:
+            html_parts.append(f"<p><em>{html.escape(it['dek'])}</em></p>")
+        pre_h2 = re.split(r"<h2\b", it["html_abs"], maxsplit=1)[0]
+        h_paras = re.findall(r"<p\b[^>]*>.*?</p>", pre_h2, flags=re.S)
+        hwc = 0
+        h_count = 0
+        for p_html in h_paras:
+            plain = re.sub(r"<[^>]+>", " ", p_html).strip()
+            if len(plain.split()) < 8:
+                continue
+            html_parts.append(p_html)
+            hwc += len(plain.split())
+            h_count += 1
+            if h_count >= 2 or hwc >= 115:
+                break
+        html_parts.append(
+            f'<p><strong><a href="{html.escape(item_url, quote=True)}">'
+            f"Read the full essay ({it['read_min']} min read · {it['words']:,} words) →</a></strong></p>"
+        )
+        card_html = "\n".join(html_parts)
+        return card_md, card_html
 
     # Pass 2: write JSON & HTML per item (with backlinks!)
     (out / "items").mkdir(parents=True, exist_ok=True)
@@ -687,6 +749,12 @@ def main() -> None:
         ver = int(it["version"])
         author_obj = {"name": site["author_name"], "url": origin}
         changelog = [{"version": ver, "at": it["updated"], "note": it["note"], "pinned": True}]
+
+        card_md, card_html = make_essay_card(it)
+        card_hash = "sha256:" + hashlib.sha256(card_md.encode("utf-8")).hexdigest()
+        it["card_md"] = card_md
+        it["card_html"] = card_html
+        it["card_hash"] = card_hash
 
         item_json = {
             "blyg": site["protocol_version"],
@@ -698,9 +766,9 @@ def main() -> None:
             "created": it["created"],
             "updated": it["updated"],
             "version": ver,
-            "content_md": it["content_md"],
-            "content_html": it["html_abs"],
-            "content_hash": it["content_hash"],
+            "content_md": card_md,
+            "content_html": card_html,
+            "content_hash": card_hash,
             "media": [],
             "changelog": changelog,
         }
@@ -714,9 +782,9 @@ def main() -> None:
             "pinned": True,
             "origin": origin,
             "author": author_obj,
-            "content_md": it["content_md"],
-            "content_html": it["html_abs"],
-            "content_hash": it["content_hash"],
+            "content_md": card_md,
+            "content_html": card_html,
+            "content_hash": card_hash,
         }
         (out / "items" / f"{item_id}.json").write_text(
             json.dumps(item_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -828,15 +896,20 @@ def main() -> None:
         },
         "feed": "feed.xml",
         "items": "items/index.json",
-        "updated": latest_updated,
+        "updated": essay_latest,
         **({"webmention": site["webmention_endpoint"].strip()} if site.get("webmention_endpoint", "").strip() else {}),
     }
     (out / "blyg.json").write_text(json.dumps(manifest_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    # items/index.json (complete, newest updated first)
+    # Separate main essay-summary stream from standalone short notes
     sorted_items = sorted(parsed_items, key=lambda x: x["updated"], reverse=True)
+    essay_feed_items = [it for it in sorted_items if it["role"] != "note"]
+    note_feed_items = [it for it in sorted_items if it["role"] == "note"]
+    essay_latest = max((it["updated"] for it in essay_feed_items), default=latest_updated)
+
+    # items/index.json (essay summary cards only — short notes live separately at /notes/feed.xml)
     archive_index = {
-        "updated": latest_updated,
+        "updated": essay_latest,
         "items": [
             {
                 "id": it["id"],
@@ -845,52 +918,24 @@ def main() -> None:
                 "updated": it["updated"],
                 "version": int(it["version"]),
             }
-            for it in sorted_items
+            for it in essay_feed_items
         ],
     }
     (out / "items" / "index.json").write_text(
         json.dumps(archive_index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
-    def make_feed_description_html(it: dict) -> str:
-        # Short notes (role="note" or <=450w) land in full inside feed.xml so Blygger Studio readers can engage directly.
-        if it["role"] == "note" or it["words"] <= 450:
-            return it["html_abs"]
-        # Longer essays emit a crisp, scannable excerpt card (dek + opening 2 paragraphs + full-essay link).
-        # Full text always remains intact in items/{id}.json and on /f/{id}/.
-        parts: list[str] = []
-        if it["dek"]:
-            parts.append(f"<p><em>{html.escape(it['dek'])}</em></p>")
-        pre_h2 = re.split(r"<h2\b", it["html_abs"], maxsplit=1)[0]
-        paras = re.findall(r"<p\b[^>]*>.*?</p>", pre_h2, flags=re.S)
-        excerpt_words = 0
-        for p_html in paras:
-            plain = re.sub(r"<[^>]+>", " ", p_html).strip()
-            if not plain:
-                continue
-            parts.append(p_html)
-            excerpt_words += len(plain.split())
-            if len(parts) >= (3 if it["dek"] else 2) or excerpt_words >= 170:
-                break
-        item_url = f"{origin}f/{it['id']}/"
-        parts.append(
-            f'<p><a href="{html.escape(item_url, quote=True)}">'
-            f"Read the full essay ({it['read_min']} min read · {it['words']:,} words) →</a></p>"
-        )
-        return "\n".join(parts)
-
-    # feed.xml (RSS 2.0 + blyg ns, 50-entry window per spec §2.6)
-    rss_items: list[str] = []
-    for it in sorted_items[:FEED_WINDOW]:
-        item_id = it["id"]
-        ver = int(it["version"])
-        feed_desc_html = make_feed_description_html(it)
-        rss_items.append(
-            f"""    <item>
+    def build_rss_xml(feed_rows: list[dict], feed_title: str, self_href: str, feed_desc: str, last_ts: str) -> str:
+        rss_items: list[str] = []
+        for it in feed_rows[:FEED_WINDOW]:
+            item_id = it["id"]
+            ver = int(it["version"])
+            rss_items.append(
+                f"""    <item>
       <guid isPermaLink="false">blyg:{item_id}:v{ver}</guid>
       <link>{origin}f/{item_id}/</link>
       <title>{escape_xml(it['title'])}</title>
-      <description>{cdata(feed_desc_html)}</description>
+      <description>{cdata(it['card_html'])}</description>
       <pubDate>{rfc822(it['updated'])}</pubDate>
       <dc:creator>{escape_xml(site['author_name'])}</dc:creator>
       <blyg:id>{item_id}</blyg:id>
@@ -899,22 +944,44 @@ def main() -> None:
       <blyg:created>{it['created']}</blyg:created>
       <blyg:item>{origin}items/{item_id}.json</blyg:item>
     </item>"""
-        )
-    feed_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+            )
+        return f"""<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:blyg="{NS_BLYG}" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">
   <channel>
-    <title>{escape_xml(site['title'])}</title>
+    <title>{escape_xml(feed_title)}</title>
     <link>{origin}</link>
-    <description>{escape_xml(site['author_bio'])}</description>
-    <atom:link href="{escape_xml(origin + 'feed.xml')}" rel="self" type="application/rss+xml" />
-    <lastBuildDate>{rfc822(latest_updated)}</lastBuildDate>
+    <description>{escape_xml(feed_desc)}</description>
+    <atom:link href="{escape_xml(self_href)}" rel="self" type="application/rss+xml" />
+    <lastBuildDate>{rfc822(last_ts)}</lastBuildDate>
     <blyg:level>{site['protocol_level']}</blyg:level>
     <blyg:manifest>{origin}blyg.json</blyg:manifest>
 {chr(10).join(rss_items)}
   </channel>
 </rss>
 """
+
+    # Main feed.xml: essay summary cards only (concise, scannable in Blygger Studio & RSS readers)
+    feed_xml = build_rss_xml(
+        essay_feed_items,
+        site["title"],
+        origin + "feed.xml",
+        site["author_bio"],
+        essay_latest,
+    )
     (out / "feed.xml").write_text(feed_xml, encoding="utf-8")
+
+    # Separate notes/feed.xml for standalone short notes (never pollutes main essay feed)
+    if note_feed_items:
+        (out / "notes").mkdir(parents=True, exist_ok=True)
+        notes_latest = max(it["updated"] for it in note_feed_items)
+        notes_feed_xml = build_rss_xml(
+            note_feed_items,
+            f"{site['title']} — Notes",
+            origin + "notes/feed.xml",
+            "Short workbench notes and dispatches, kept separate from the main essay summary feed.",
+            notes_latest,
+        )
+        (out / "notes" / "feed.xml").write_text(notes_feed_xml, encoding="utf-8")
 
     # Home page: Start Here (featured Bridge + Companion pairs + full collection doorway cards)
     bridges = [it for it in parsed_items if it["role"] == "bridge"]
@@ -1088,19 +1155,23 @@ def main() -> None:
         write_listing_page(
             "notes",
             f"Workbench Notes ({len(notes_list)})",
-            "Short, quotable dispatches, revision notes, and open questions—published in full to RSS and linked directly into the deeper essays.",
+            'Short dispatches and notes kept separate from the main essay summary feed (separate RSS: <a href="feed.xml">notes/feed.xml</a>).',
             sorted(notes_list, key=lambda x: x["updated"], reverse=True),
         )
 
     # Validate XML & JSON
     ET.fromstring((out / "feed.xml").read_text(encoding="utf-8"))
+    if note_feed_items:
+        ET.fromstring((out / "notes" / "feed.xml").read_text(encoding="utf-8"))
     m = json.loads((out / "blyg.json").read_text(encoding="utf-8"))
     assert m["blyg"] == "0.4" and (bool(site.get("webmention_endpoint", "").strip()) == ("webmention" in m))
     idx_data = json.loads((out / "items" / "index.json").read_text(encoding="utf-8"))
-    assert len(idx_data["items"]) == len(parsed_items)
+    assert len(idx_data["items"]) == len(essay_feed_items)
 
     all_files = sum(1 for p in out.rglob("*") if p.is_file())
-    print(f"Built & validated Blyg 0.4 static site in {out}: {len(parsed_items)} essays, {all_files} files, {total_xrefs} live internal cross-links!")
+    note_lbl = "note" if len(note_feed_items) == 1 else "notes"
+    essay_lbl = "essay" if len(essay_feed_items) == 1 else "essays"
+    print(f"Built & validated Blyg 0.4 static site in {out}: {len(essay_feed_items)} {essay_lbl}, {len(note_feed_items)} {note_lbl}, {all_files} files, {total_xrefs} live internal cross-links!")
 
 
 if __name__ == "__main__":

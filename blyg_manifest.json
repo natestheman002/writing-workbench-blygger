@@ -11,10 +11,11 @@
         "url": "https://github.com/yourname"
       }
     ],
-    "generator": "writing-workbench-blygger/0.1.0",
+    "generator": "writing-workbench-blygger/0.2.0",
     "generator_url": "https://github.com/natestheman002/writing-workbench-blygger",
     "protocol_version": "0.4",
     "protocol_level": 2,
+    "feed_card_word_threshold": 350,
     "webmention_endpoint": "",
     "notebooklm_drafts_url": "",
     "notebooklm_published_url": "",
@@ -46,6 +47,16 @@
       "updated": "2026-12-30T10:05:00Z",
       "version": 1,
       "note": "Initial publication"
+    },
+    {
+      "id": "keeping-short-notes-separate",
+      "source": "notes/N01-keeping-short-notes-separate.md",
+      "code": "N01",
+      "role": "note",
+      "created": "2026-12-31T16:00:00Z",
+      "updated": "2026-12-31T16:00:00Z",
+      "version": 1,
+      "note": "Sample workbench note on /notes/feed.xml"
     }
   ]
 }

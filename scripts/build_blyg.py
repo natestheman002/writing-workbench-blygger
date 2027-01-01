@@ -663,6 +663,74 @@ article hr {
 .backlinks-box + .backlinks-box, .companion-callout + .backlinks-box {
   margin-top: 0.85rem;
 }
+.discuss-cta {
+  margin: 2rem 0 0;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.2rem;
+}
+.discuss-cta-copy { font-size: 0.9rem; color: var(--muted); line-height: 1.45; }
+.discuss-cta-copy strong { color: var(--ink); }
+.discuss-btn {
+  display: inline-block;
+  padding: 0.5rem 0.95rem;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff !important;
+  text-decoration: none !important;
+  font-size: 0.86rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.discuss-btn:hover { opacity: 0.92; }
+.discuss-btn.secondary {
+  background: transparent;
+  color: var(--accent) !important;
+  border: 1px solid var(--accent);
+}
+.discuss-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+.discuss-card {
+  padding: 1.15rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.discuss-card h2 { margin: 0 0 0.45rem; font-size: 1.05rem; font-family: Georgia, serif; }
+.discuss-card p { margin: 0 0 0.85rem; font-size: 0.9rem; color: var(--muted); line-height: 1.5; }
+.discuss-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.discuss-copy-btn {
+  padding: 0.48rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+.discuss-copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+.discuss-picker {
+  width: 100%;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 0.95rem;
+  margin-top: 0.5rem;
+}
 .companion-callout strong, .backlinks-box strong {
   display: block;
   margin-bottom: 0.4rem;
@@ -957,6 +1025,8 @@ def main() -> None:
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
     ap.add_argument("--manifest", default="blyg_manifest.json")
     ap.add_argument("--hoppers", default="hoppers.json", help="Optional declarative hoppers.json for public /h/{slug}/ curation pages & feeds")
+    ap.add_argument("--versions-dir", default="versions", help="Directory holding immutable frozen version snapshots (default: versions/ under --root)")
+    ap.add_argument("--snapshot-versions", action="store_true", help="Freeze current item version into versions/<id>/v{ver}.json if not already archived")
     ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "dist_blyg"))
     ap.add_argument("--origin", default=None)
     ap.add_argument("--new-id", action="store_true", help="Print a fresh 26-char Crockford base32 Blygger ID and exit")
@@ -1142,12 +1212,14 @@ def main() -> None:
         return card_md, card_html
 
     # Pass 2: write JSON & HTML per item (with backlinks!)
+    vstore = Path(args.versions_dir) if Path(args.versions_dir).is_absolute() else (root / args.versions_dir)
+    snapshot_versions = bool(args.snapshot_versions)
+    has_discuss = bool(site.get("discuss"))
     (out / "items").mkdir(parents=True, exist_ok=True)
     for it in parsed_items:
         item_id = it["id"]
         ver = int(it["version"])
         author_obj = {"name": site["author_name"], "url": origin}
-        changelog = [{"version": ver, "at": it["updated"], "note": it["note"], "pinned": True}]
 
         card_md, card_html = make_essay_card(it)
         card_hash = "sha256:" + hashlib.sha256(card_md.encode("utf-8")).hexdigest()
@@ -1159,6 +1231,32 @@ def main() -> None:
         trans_list = [{"id": tid} for tid in it["transcluded_ids"]]
         rel_page = item_rel_page(it)
         kind = it["kind"]
+
+        # Load any frozen prior immutable snapshots (v1..v{ver-1}) from versions/<id>/v*.json
+        archived_snaps: list[dict] = []
+        snap_dir = vstore / item_id
+        if snap_dir.is_dir():
+            for sp in sorted(snap_dir.glob("v*.json")):
+                m_v = re.match(r"^v(\d+)\.json$", sp.name)
+                if not m_v:
+                    continue
+                sv = int(m_v.group(1))
+                if sv < ver:
+                    try:
+                        archived_snaps.append(json.loads(sp.read_text(encoding="utf-8")))
+                    except Exception:
+                        pass
+        archived_snaps.sort(key=lambda x: int(x.get("version", 0)), reverse=True)
+
+        changelog = [{"version": ver, "at": it["updated"], "note": it["note"], "pinned": True}]
+        for snap in archived_snaps:
+            changelog.append({
+                "version": int(snap.get("version", 1)),
+                "at": snap.get("at") or it["created"],
+                "note": snap.get("note") or f"Version {snap.get('version', 1)}",
+                "pinned": True,
+            })
+
         item_json = {
             "blyg": site["protocol_version"],
             "id": item_id,
@@ -1193,6 +1291,21 @@ def main() -> None:
             **({"links": links_list} if links_list else {}),
             **({"transclusions": trans_list} if trans_list else {}),
         }
+        if snapshot_versions:
+            snap_dir.mkdir(parents=True, exist_ok=True)
+            cur_snap_path = snap_dir / f"v{ver}.json"
+            if not cur_snap_path.exists():
+                snap_payload = dict(pinned_json)
+                snap_payload["_archive"] = {
+                    "title": it["title"],
+                    "dek": it["dek"],
+                    "date_str": it["date_str"],
+                    "words": it["words"],
+                    "read_min": it["read_min"],
+                    "html_pin": it["html_pin"],
+                }
+                cur_snap_path.write_text(json.dumps(snap_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
         (out / "items" / f"{item_id}.json").write_text(
             json.dumps(item_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
@@ -1200,6 +1313,14 @@ def main() -> None:
         (out / "items" / item_id / f"v{ver}.json").write_text(
             json.dumps(pinned_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+        for snap in archived_snaps:
+            sv = int(snap.get("version", 1))
+            pub_snap = {k: v for k, v in snap.items() if k != "_archive"}
+            pub_snap["origin"] = origin
+            pub_snap["author"] = author_obj
+            (out / "items" / item_id / f"v{sv}.json").write_text(
+                json.dumps(pub_snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
 
         pair = by_id.get(it.get("pair_id", ""))
         outs = sorted((by_id[tid] for tid in it["linked_ids"] if tid in by_id), key=lambda x: x["title"].lower())
@@ -1241,6 +1362,21 @@ def main() -> None:
         <strong>Referenced by ({len(bls)})</strong>
         <ul>{bl_lis}</ul>
       </aside>"""
+            discuss_block = ""
+            if not is_pin and has_discuss:
+                d_href = f"{rel_root}discuss/?item={urllib.parse.quote(item_id)}"
+                if it["role"] == "draft":
+                    discuss_block = f"""
+      <aside class="discuss-cta" aria-label="Discuss this draft">
+        <div class="discuss-cta-copy"><strong>Working draft</strong> — Have a reaction, edge case, or question on this piece?</div>
+        <a class="discuss-btn" href="{d_href}">Express interest or discuss &#8594;</a>
+      </aside>"""
+                else:
+                    discuss_block = f"""
+      <aside class="discuss-cta" aria-label="Discuss this piece">
+        <div class="discuss-cta-copy">Have a reaction, counterexample, or follow-up to share?</div>
+        <a class="discuss-btn secondary" href="{d_href}">Discuss or reply &#8594;</a>
+      </aside>"""
             wm_block = ""
             if not is_pin and site.get("webmention_endpoint", "").strip():
                 wm_target = f"{origin}{rel_page}"
@@ -1248,12 +1384,15 @@ def main() -> None:
       <section class="webmentions-box" aria-label="Webmentions and external transclusions">
         <div data-webmention-target="{html.escape(wm_target, quote=True)}"></div>
       </section>"""
+            ver_lis = "".join(
+                f'          <li><code>v{int(ch["version"])}</code> ({html.escape(str(ch["at"])[:10])}) — {html.escape(str(ch["note"]))} (<a href="{rel_root}{rel_page}v{int(ch["version"])}/">pinned HTML</a> · <a href="{rel_root}items/{item_id}/v{int(ch["version"])}.json">pinned JSON</a>)</li>\n'
+                for ch in changelog
+            )
             prov = f"""
       <section class="provenance-box" aria-label="Version history and protocol links">
         <div><strong>Version {ver}</strong> · Updated {html.escape(it['updated'][:10])} · {it['words']:,} words ({it['read_min']} min read)</div>
         <ul>
-          <li><code>v{ver}</code> — {html.escape(it['note'])} (<a href="{rel_root}{rel_page}v{ver}/">pinned HTML</a> · <a href="{rel_root}items/{item_id}/v{ver}.json">pinned JSON</a>)</li>
-          <li>Protocol item document: <a href="{rel_root}items/{item_id}.json">items/{item_id}.json</a> · Hash: <code>{it['content_hash'][:23]}…</code></li>
+{ver_lis}          <li>Protocol item document: <a href="{rel_root}items/{item_id}.json">items/{item_id}.json</a> · Hash: <code>{it['content_hash'][:23]}…</code></li>
         </ul>
       </section>"""
             return f"""    {pin_banner}
@@ -1267,6 +1406,7 @@ def main() -> None:
       {pair_block}
       {out_block}
       {bl_block}
+      {discuss_block}
       {wm_block}
       {prov}
     </article>"""
@@ -1328,6 +1468,46 @@ def main() -> None:
             ),
             encoding="utf-8",
         )
+        for snap in archived_snaps:
+            sv = int(snap.get("version", 1))
+            arc = snap.get("_archive") or {}
+            s_title = arc.get("title") or it["title"]
+            s_dek = arc.get("dek") or ""
+            s_date = arc.get("date_str") or str(snap.get("at") or "")[:10]
+            s_words = int(arc.get("words") or it["words"])
+            s_read = int(arc.get("read_min") or it["read_min"])
+            s_body = arc.get("html_pin") or snap.get("content_html") or ""
+            s_dek_html = f'<p class="dek">{html.escape(s_dek)}</p>' if s_dek else ""
+            snap_html = f"""    <div class="pin-banner">Pinned immutable snapshot <strong>v{sv}</strong> ({html.escape(str(snap.get('at') or '')[:10])}). <a href="../">View live item (v{ver})</a></div>
+    <article>
+      <header>
+        <div class="badge-row">{role_badge_html(it['role'], kind)} <span>{html.escape(s_date)}</span> · <span>{s_read} min read</span> · <span>v{sv}</span></div>
+        <h1>{html.escape(s_title)}</h1>
+        {s_dek_html}
+      </header>
+      {s_body}
+      <section class="provenance-box" aria-label="Pinned snapshot provenance">
+        <div><strong>Archived Snapshot v{sv}</strong> · {html.escape(str(snap.get('at') or '')[:10])} · {s_words:,} words</div>
+        <ul>
+          <li>{html.escape(str(snap.get('note') or f'Version {sv}'))} · <a href="../">Current live version (v{ver})</a> · <a href="../../../items/{item_id}/v{sv}.json">pinned JSON</a></li>
+        </ul>
+      </section>
+    </article>"""
+            sv_dir = f_dir / f"v{sv}"
+            sv_dir.mkdir(parents=True, exist_ok=True)
+            (sv_dir / "index.html").write_text(
+                page_shell(
+                    site=site,
+                    page_title=f"{s_title} (v{sv}) — {site['title']}",
+                    rel_root="../../../",
+                    body_html=snap_html,
+                    has_split_nav=has_split_nav,
+                    has_notes=has_notes,
+                    has_hoppers=has_hoppers,
+                    extra_head=f'  <link rel="alternate" type="application/json" href="../../../items/{item_id}/v{sv}.json">\n',
+                ),
+                encoding="utf-8",
+            )
 
     # blyg.json
     manifest_json = {
@@ -1808,6 +1988,214 @@ def main() -> None:
                 page_title=f"Reading Paths — {site['title']}",
                 rel_root="../",
                 body_html=h_idx_body,
+                has_split_nav=has_split_nav,
+                has_notes=has_notes,
+                has_hoppers=has_hoppers,
+            ),
+            encoding="utf-8",
+        )
+
+    # Context-loaded /discuss/ hub + manifest.json
+    if has_discuss:
+        dcfg = site["discuss"]
+        slug_to_paths: dict[str, list[dict]] = defaultdict(list)
+        for h in public_hoppers:
+            for e in h["members"]:
+                if e.get("is_own") and e.get("item"):
+                    slug_to_paths[e["item"]["id"]].append({"slug": h["slug"], "title": h["title"]})
+
+        discuss_items = {}
+        for it in parsed_items:
+            rel_p = item_rel_page(it)
+            discuss_items[it["id"]] = {
+                "id": it["id"],
+                "code": it.get("code", ""),
+                "title": it["title"],
+                "dek": it["dek"],
+                "role": it["role"],
+                "kind": it["kind"],
+                "page": rel_p,
+                "url": f"{origin}{rel_p}",
+                "paths": slug_to_paths.get(it["id"], []),
+                "substack_url": it.get("substack_url", ""),
+            }
+        discuss_payload = {
+            "origin": origin,
+            "author": site["author_name"],
+            "github_repo": dcfg.get("github_repo", ""),
+            "substack_profile_url": dcfg.get("substack_profile_url", ""),
+            "substack_thread_url": dcfg.get("substack_thread_url", ""),
+            "substack_thread_title": dcfg.get("substack_thread_title", "Substack discussion thread"),
+            "in_conversation_path": dcfg.get("in_conversation_path", "h/in-conversation/"),
+            "webmention_endpoint": site.get("webmention_endpoint", ""),
+            "items": discuss_items,
+        }
+        d_dir = out / "discuss"
+        d_dir.mkdir(parents=True, exist_ok=True)
+        (d_dir / "manifest.json").write_text(
+            json.dumps(discuss_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        discuss_body = """    <section class="hero">
+      <h1 id="discuss-heading">Discuss or Express Interest</h1>
+      <p id="discuss-sub">Pick any working draft or essay below to preload its title, permanent URL, and reply options.</p>
+    </section>
+    <div id="discuss-context"></div>
+    <section class="discuss-card" id="discuss-picker-box" style="margin-top:1rem;">
+      <h2>Choose a piece from the workbench</h2>
+      <p>Select any draft or essay to load its context card and discussion doors.</p>
+      <input id="discuss-search" class="discuss-picker" type="search" placeholder="Filter drafts and essays by title or number..." autocomplete="off">
+      <select id="discuss-select" class="discuss-picker" size="6" aria-label="Choose a draft or essay"></select>
+    </section>
+    <div id="discuss-doors" class="discuss-grid"></div>
+    <script>
+    (function () {
+      function esc(s) {
+        return String(s || "").replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+      }
+      function copyText(text, btn) {
+        if (!navigator.clipboard) return;
+        navigator.clipboard.writeText(text).then(function () {
+          var prev = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(function () { btn.textContent = prev; }, 1800);
+        });
+      }
+      fetch("manifest.json").then(function (r) { return r.json(); }).then(function (data) {
+        var items = data.items || {};
+        var allList = Object.keys(items).map(function (k) { return items[k]; }).sort(function (a, b) {
+          return a.title.localeCompare(b.title);
+        });
+        var sel = document.getElementById("discuss-select");
+        var search = document.getElementById("discuss-search");
+
+        function fillSelect(filter) {
+          var q = (filter || "").trim().toLowerCase();
+          sel.innerHTML = "";
+          allList.forEach(function (it) {
+            var label = (it.code ? it.code + " — " : "") + it.title + " (" + it.role + ")";
+            if (q && label.toLowerCase().indexOf(q) === -1) return;
+            var opt = document.createElement("option");
+            opt.value = it.id;
+            opt.textContent = label;
+            sel.appendChild(opt);
+          });
+        }
+        fillSelect("");
+        search.addEventListener("input", function () { fillSelect(search.value); });
+
+        function renderItem(slug) {
+          var it = items[slug];
+          var ctx = document.getElementById("discuss-context");
+          var doors = document.getElementById("discuss-doors");
+          var heading = document.getElementById("discuss-heading");
+          var sub = document.getElementById("discuss-sub");
+          var pickerBox = document.getElementById("discuss-picker-box");
+          if (!it) {
+            heading.textContent = "Discuss or Express Interest";
+            sub.textContent = "Choose any working draft or published essay to preload its context and reply options.";
+            ctx.innerHTML = "";
+            doors.innerHTML = "";
+            pickerBox.style.display = "";
+            return;
+          }
+          pickerBox.style.display = "none";
+          var tag = it.code ? it.code + " · " : "";
+          heading.textContent = "Discuss: " + it.title;
+          sub.textContent = it.dek || "Pre-loaded context for sharing a reaction, counterexample, or question on this piece.";
+          var pathLinks = (it.paths || []).map(function (p) {
+            return '<a href="../h/' + encodeURIComponent(p.slug) + '/">' + esc(p.title) + '</a>';
+          }).join(" · ");
+          var copySnippet = "Re: " + (it.code ? it.code + " " : "") + it.title + " (" + it.url + ")";
+
+          ctx.innerHTML = '<div class="discuss-card">' +
+            '<div class="badge-row"><span class="badge ' + (it.role === "draft" ? "draft" : "published") + '">' + esc(it.role) + '</span> ' +
+            '<span>' + esc(tag) + '</span><a href="../' + esc(it.page) + '">&#8592; Back to piece</a></div>' +
+            (pathLinks ? '<p style="margin-top:0.65rem;"><strong>Reading path(s):</strong> ' + pathLinks + '</p>' : '') +
+            '<p style="margin-top:0.45rem;margin-bottom:0.6rem;"><strong>Permanent URL:</strong> <code>' + esc(it.url) + '</code></p>' +
+            '<div class="discuss-actions">' +
+              '<button type="button" class="discuss-copy-btn" id="copy-ref-btn">Copy title &amp; link</button>' +
+              '<button type="button" class="discuss-copy-btn" id="switch-piece-btn">Pick a different piece</button>' +
+            '</div>' +
+          '</div>';
+          document.getElementById("copy-ref-btn").addEventListener("click", function () { copyText(copySnippet, this); });
+          document.getElementById("switch-piece-btn").addEventListener("click", function () {
+            pickerBox.style.display = "";
+            search.focus();
+          });
+
+          var cards = [];
+          if (it.substack_url) {
+            cards.push('<div class="discuss-card">' +
+              '<h2>Comment directly on Substack</h2>' +
+              '<p>This piece is live on Substack—comments there notify ' + esc(data.author) + ' immediately and stay public alongside other readers.</p>' +
+              '<div class="discuss-actions">' +
+                '<a class="discuss-btn" href="' + esc(it.substack_url.replace(/\/$/, "") + "/comments") + '" target="_blank" rel="noopener noreferrer">Open Substack comments &#8594;</a>' +
+              '</div></div>');
+          }
+          if (data.github_repo) {
+            var ghTitle = "[Reader Interest] " + (it.code ? it.code + ": " : "") + it.title;
+            var ghBody = "**Piece:** [" + it.title + "](" + it.url + ")\n" +
+              "**Type:** " + it.role + "\n\n" +
+              "**What caught your attention, or where does a premise hold or break?**\n\n";
+            var ghUrl = "https://github.com/" + data.github_repo + "/issues/new?labels=reader-interest&title=" +
+              encodeURIComponent(ghTitle) + "&body=" + encodeURIComponent(ghBody);
+            cards.push('<div class="discuss-card">' +
+              '<h2>Open a pre-filled discussion note (GitHub)</h2>' +
+              '<p>Opens a pre-filled note carrying this exact title and permanent URL. Submitting notifies ' + esc(data.author) + ' and creates a public thread for this piece.</p>' +
+              '<div class="discuss-actions">' +
+                '<a class="discuss-btn' + (it.substack_url ? ' secondary' : '') + '" href="' + esc(ghUrl) + '" target="_blank" rel="noopener noreferrer">Open pre-filled note on GitHub &#8594;</a>' +
+              '</div></div>');
+          }
+          if (data.substack_profile_url || data.substack_thread_url) {
+            var sBtns = '<button type="button" class="discuss-copy-btn" id="copy-sub-btn">1. Copy title &amp; link</button>';
+            if (data.substack_thread_url) {
+              sBtns += '<a class="discuss-btn secondary" href="' + esc(data.substack_thread_url) + '" target="_blank" rel="noopener noreferrer">2. Comment on ' + esc(data.substack_thread_title) + ' &#8594;</a>';
+            }
+            if (data.substack_profile_url) {
+              sBtns += '<a class="discuss-btn secondary" href="' + esc(data.substack_profile_url) + '" target="_blank" rel="noopener noreferrer">Message on Substack &#8594;</a>';
+            }
+            cards.push('<div class="discuss-card">' +
+              '<h2>Reach out via Substack</h2>' +
+              '<p>Copy the draft name and link first, then paste it into a comment or direct message on Substack so ' + esc(data.author) + ' knows right away which piece you mean.</p>' +
+              '<div class="discuss-actions">' + sBtns + '</div></div>');
+          }
+          if (data.webmention_endpoint) {
+            cards.push('<div class="discuss-card">' +
+              '<h2>Reply from your own Blyg or IndieWeb site</h2>' +
+              '<p>Publish a reply linking to <code>' + esc(it.url) + '</code>. Webmentions are enabled on every page—verified replies show up on the piece itself and in Blygger Studio.</p>' +
+              '<div class="discuss-actions">' +
+                '<button type="button" class="discuss-copy-btn" id="copy-url-btn">Copy permanent URL</button>' +
+                (data.in_conversation_path ? '<a class="discuss-btn secondary" href="../' + esc(data.in_conversation_path) + '">Browse In Conversation &#8594;</a>' : '') +
+              '</div></div>');
+          }
+          doors.innerHTML = cards.join("");
+          var cs = document.getElementById("copy-sub-btn");
+          if (cs) cs.addEventListener("click", function () { copyText(copySnippet, this); });
+          var cu = document.getElementById("copy-url-btn");
+          if (cu) cu.addEventListener("click", function () { copyText(it.url, this); });
+        }
+
+        sel.addEventListener("change", function () {
+          if (sel.value) {
+            history.replaceState(null, "", "?item=" + encodeURIComponent(sel.value));
+            renderItem(sel.value);
+          }
+        });
+        var params = new URLSearchParams(window.location.search);
+        var initial = params.get("item") || "";
+        if (initial && items[initial]) {
+          sel.value = initial;
+          renderItem(initial);
+        }
+      });
+    })();
+    </script>"""
+        (d_dir / "index.html").write_text(
+            page_shell(
+                site=site,
+                page_title=f"Discuss — {site['title']}",
+                rel_root="../",
+                body_html=discuss_body,
                 has_split_nav=has_split_nav,
                 has_notes=has_notes,
                 has_hoppers=has_hoppers,

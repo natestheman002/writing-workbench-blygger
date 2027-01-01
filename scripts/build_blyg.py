@@ -328,7 +328,8 @@ a.xref { text-decoration-style: dashed; text-decoration-thickness: 1.5px; }
 a.xref:hover { text-decoration-style: solid; }
 article a.ext { text-decoration-style: solid; }
 article a.ext::after {
-  content: "\2009\2197";
+  content: "\\2009\\2197";
+  font-style: normal;
   font-size: 0.76em;
   opacity: 0.62;
   display: inline-block;

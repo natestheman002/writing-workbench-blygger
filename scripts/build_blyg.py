@@ -528,6 +528,9 @@ article hr {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 0.9rem;
 }
+.backlinks-box + .backlinks-box, .companion-callout + .backlinks-box {
+  margin-top: 0.85rem;
+}
 .companion-callout strong, .backlinks-box strong {
   display: block;
   margin-bottom: 0.4rem;
@@ -965,6 +968,7 @@ def main() -> None:
         )
 
         pair = by_id.get(it.get("pair_id", ""))
+        outs = sorted((by_id[tid] for tid in it["linked_ids"] if tid in by_id), key=lambda x: x["title"].lower())
         bls = sorted(backlinks.get(item_id, []), key=lambda x: x["title"].lower())
         dek_html = f'<p class="dek">{html.escape(it["dek"])}</p>' if it["dek"] else ""
 
@@ -981,6 +985,17 @@ def main() -> None:
       <aside class="companion-callout">
         <strong>{html.escape(it.get('pair_label', 'Paired piece'))}</strong>
         <a class="xref" href="{link_prefix}{pair['id']}/"{preview_attrs_for(pair['id'], by_id)}>{html.escape(pair['title'])}</a> — {html.escape(pair['dek'])}
+      </aside>"""
+            out_block = ""
+            if outs:
+                out_lis = "".join(
+                    f'<li><a class="xref" href="{link_prefix}{o["id"]}/"{preview_attrs_for(o["id"], by_id)}>{html.escape(o["title"])}</a></li>'
+                    for o in outs
+                )
+                out_block = f"""
+      <aside class="backlinks-box" aria-label="References in this essay">
+        <strong>References in this essay ({len(outs)})</strong>
+        <ul>{out_lis}</ul>
       </aside>"""
             bl_block = ""
             if bls:
@@ -1017,6 +1032,7 @@ def main() -> None:
       </header>
       {it['html_pin'] if is_pin else it['html_live']}
       {pair_block}
+      {out_block}
       {bl_block}
       {wm_block}
       {prov}

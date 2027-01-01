@@ -74,7 +74,10 @@ To keep **Google Workspace** and **NotebookLM** connected without manual re-uplo
 
 `scripts/build_blyg.py` (zero external dependencies—pure Python 3 standard library) compiles your Markdown files into a **Blygger 0.4 (Level 2)** static site featuring:
 - **Protocol compliance & directory readiness:** `blyg.json` manifest, valid RSS 2.0 `feed.xml` with the `https://blygger.org/ns/0.1` namespace, `items/index.json`, `items/{id}.json` with `sha256:` content hashes, and pinned `v1` HTML/JSON snapshots—ready to list directly in the public directory at [`blygger.com`](https://blygger.com/).
-- **Automatic hypertext cross-links & backlinks:** Both italicized essay-title mentions and explicit `https://<your-origin>/f/<slug>/` links automatically convert into relative `xref` links (so clicks stay inside whichever origin you are browsing—public GitHub Pages or private Tailscale preview!) and register in every essay's **"Referenced by"** backlinks section.
+- **Automatic hypertext cross-links, hover previews, & link graph (`preview.js` + JSON-LD):**
+  - Both italicized essay-title mentions and explicit `https://<your-origin>/f/<slug>/` links automatically convert into relative `xref` links (so clicks stay inside whichever origin you are browsing—public GitHub Pages or private Tailscale preview!) and register in every essay's **"Referenced by"** backlinks section.
+  - **Internal vs. external link clarity:** Internal essay links render with a **dashed underline** and carry build-time preview metadata so desktop hover (or keyboard focus) opens a lightweight, zero-fetch preview card (`preview.js`) showing the linked essay's title, dek, badge, and read time (while phone taps follow the link normally). External links render with a **solid underline** and subtle `↗`.
+  - **Machine-readable citation graph:** Every `items/<slug>.json` includes a `"links": [{"id": "..."}]` array of internal references, and every essay HTML page embeds `application/ld+json` (`schema.org` + `dcterms:references`) for search engines and personal knowledge graphs.
 - **Split Navigation & Bridge Essays (`Start Here`, `Drafts`, `Published`, `Archive`):** Once a collection grows past 12 essays, `build_blyg.py` automatically enables split navigation with client-side search filtering:
   - Set `"featured": true` on a small number of entry pairs to keep **Start Here** uncluttered.
   - Set `"role": "bridge"` on any published essays that connect your archive to your working drafts—they automatically appear in a top **Bridge Essays** spotlight on `/published/` without crowding your homepage.
@@ -178,6 +181,6 @@ Open `http://127.0.0.1:8788/` in your browser. Click between the two sample essa
 
 ## Credits & Protocol Links
 - **[Blygger Protocol](https://blygger.org/)**, **[Blygger Directory](https://blygger.com/)**, and **[Blygger Studio](https://github.com/blygger/blygger-studio)**
-- Inspired by **Ivo Velitchkov's** GitHub-hosted static blyg ([velitchkov.eu/blyg/](https://velitchkov.eu/blyg/)) showing that a full static Blyg works cleanly on GitHub Pages without running Cloudflare Workers
+- Inspired by **Ivo Velitchkov's** GitHub-hosted static blyg ([velitchkov.eu/blyg/](https://velitchkov.eu/blyg/)) and [`blygoth`](https://github.com/kvistgaard/blygoth)—showing that a full static Blyg works cleanly on GitHub Pages without Cloudflare Workers, and inspiring the dashed internal-link styling, zero-fetch `preview.js` hover cards, and embedded JSON-LD link graph
 - Built and maintained with **Google Antigravity**, **Google Workspace**, **Tailscale**, and **GitHub Pages**
 - License: MIT

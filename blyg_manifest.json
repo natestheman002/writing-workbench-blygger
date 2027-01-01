@@ -11,7 +11,7 @@
         "url": "https://github.com/yourname"
       }
     ],
-    "generator": "writing-workbench-blygger/0.2.0",
+    "generator": "writing-workbench-blygger/0.3.0",
     "generator_url": "https://github.com/natestheman002/writing-workbench-blygger",
     "protocol_version": "0.4",
     "protocol_level": 2,

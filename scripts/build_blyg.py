@@ -97,11 +97,39 @@ def parse_essay(raw: str) -> dict:
     }
 
 
+def role_label_text(role: str) -> str:
+    if role == "bridge":
+        return "Bridge Essay"
+    if role == "published":
+        return "Published"
+    if role == "note":
+        return "Note"
+    return "Working Draft"
+
+
+def preview_attrs_for(target_id: str, by_id: dict[str, dict] | None) -> str:
+    if not by_id:
+        return ""
+    tgt = by_id.get(target_id)
+    if not tgt:
+        return ""
+    meta = f"{role_label_text(tgt['role'])} · {tgt['read_min']} min read · {tgt['words']:,} words"
+    parts = [
+        f' data-preview-title="{html.escape(tgt["title"], quote=True)}"',
+        f' data-preview-meta="{html.escape(meta, quote=True)}"',
+    ]
+    if tgt.get("dek"):
+        parts.append(f' data-preview-dek="{html.escape(tgt["dek"], quote=True)}"')
+    return "".join(parts)
+
+
 def render_inline(
     text: str,
     title_map: dict[str, tuple[str, str]],
     href_prefix: str,
     linked_ids: set[str] | None = None,
+    self_origins: tuple[str, ...] = (),
+    by_id: dict[str, dict] | None = None,
 ) -> str:
     code_slots: list[str] = []
 
@@ -128,11 +156,13 @@ def render_inline(
             if linked_ids is not None:
                 linked_ids.add(target_id)
             href = html.escape(f"{href_prefix}{target_id}/", quote=True)
-            link_slots.append(f'<a class="xref" href="{href}">{label}</a>')
+            pattrs = preview_attrs_for(target_id, by_id)
+            link_slots.append(f'<a class="xref" href="{href}"{pattrs}>{label}</a>')
             return f"\x00LINK{len(link_slots)-1}\x00"
         url = html.escape(raw_url, quote=True)
-        rel = ' target="_blank" rel="noopener noreferrer"' if url.startswith(("http://", "https://")) else ""
-        link_slots.append(f'<a href="{url}"{rel}>{label}</a>')
+        is_ext = url.startswith(("http://", "https://"))
+        ext_attrs = ' class="ext" target="_blank" rel="noopener noreferrer"' if is_ext else ""
+        link_slots.append(f'<a href="{url}"{ext_attrs}>{label}</a>')
         return f"\x00LINK{len(link_slots)-1}\x00"
 
     t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link_sub, t)
@@ -151,7 +181,8 @@ def render_inline(
             if linked_ids is not None:
                 linked_ids.add(target_id)
             href = f"{href_prefix}{target_id}/"
-            return f'<a class="xref" href="{html.escape(href, quote=True)}"><em>{inner}</em></a>'
+            pattrs = preview_attrs_for(target_id, by_id)
+            return f'<a class="xref" href="{html.escape(href, quote=True)}"{pattrs}><em>{inner}</em></a>'
         return f"<em>{inner}</em>"
 
     t = re.sub(r"\*([^*]+)\*", _em_sub, t)
@@ -168,6 +199,8 @@ def md_to_html(
     title_map: dict[str, tuple[str, str]],
     href_prefix: str,
     linked_ids: set[str] | None = None,
+    self_origins: tuple[str, ...] = (),
+    by_id: dict[str, dict] | None = None,
 ) -> str:
     lines = md_text.splitlines()
     out: list[str] = []
@@ -186,7 +219,7 @@ def md_to_html(
         hm = re.match(r"^(#{1,4})\s+(.+)$", stripped)
         if hm:
             lvl = min(4, len(hm.group(1)))
-            heading_html = render_inline(hm.group(2).strip(), title_map, href_prefix, linked_ids)
+            heading_html = render_inline(hm.group(2).strip(), title_map, href_prefix, linked_ids, self_origins, by_id)
             slug = re.sub(r"[^a-z0-9]+", "-", hm.group(2).lower()).strip("-")
             out.append(f'<h{lvl} id="{slug}">{heading_html}</h{lvl}>')
             i += 1
@@ -198,7 +231,7 @@ def md_to_html(
                 i += 1
             inner_paras = [p.strip() for p in "\n".join(q_lines).split("\n\n") if p.strip()]
             q_html = "".join(
-                f"<p>{render_inline(p.replace(chr(10), ' '), title_map, href_prefix, linked_ids)}</p>"
+                f"<p>{render_inline(p.replace(chr(10), ' '), title_map, href_prefix, linked_ids, self_origins, by_id)}</p>"
                 for p in inner_paras
             )
             out.append(f"<blockquote>{q_html}</blockquote>")
@@ -207,7 +240,7 @@ def md_to_html(
             items: list[str] = []
             while i < n and re.match(r"^[-*]\s+", lines[i].strip()):
                 item_txt = re.sub(r"^[-*]\s+", "", lines[i].strip())
-                items.append(f"<li>{render_inline(item_txt, title_map, href_prefix, linked_ids)}</li>")
+                items.append(f"<li>{render_inline(item_txt, title_map, href_prefix, linked_ids, self_origins, by_id)}</li>")
                 i += 1
             out.append("<ul>\n" + "\n".join(items) + "\n</ul>")
             continue
@@ -215,7 +248,7 @@ def md_to_html(
             items = []
             while i < n and re.match(r"^\d+\.\s+", lines[i].strip()):
                 item_txt = re.sub(r"^\d+\.\s+", "", lines[i].strip())
-                items.append(f"<li>{render_inline(item_txt, title_map, href_prefix, linked_ids)}</li>")
+                items.append(f"<li>{render_inline(item_txt, title_map, href_prefix, linked_ids, self_origins, by_id)}</li>")
                 i += 1
             out.append("<ol>\n" + "\n".join(items) + "\n</ol>")
             continue
@@ -233,7 +266,7 @@ def md_to_html(
                 break
             p_lines.append(s)
             i += 1
-        out.append(f"<p>{render_inline(' '.join(p_lines), title_map, href_prefix, linked_ids)}</p>")
+        out.append(f"<p>{render_inline(' '.join(p_lines), title_map, href_prefix, linked_ids, self_origins, by_id)}</p>")
 
     return "\n".join(out)
 
@@ -289,10 +322,52 @@ body {
   font-size: 1.125rem;
   line-height: 1.72;
 }
-a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2.5px; }
 a:hover { text-decoration-thickness: 2px; }
-a.xref { text-decoration-style: dotted; text-decoration-thickness: 1.5px; }
+a.xref { text-decoration-style: dashed; text-decoration-thickness: 1.5px; }
 a.xref:hover { text-decoration-style: solid; }
+article a.ext { text-decoration-style: solid; }
+article a.ext::after {
+  content: "\2009\2197";
+  font-size: 0.76em;
+  opacity: 0.62;
+  display: inline-block;
+  text-decoration: none;
+}
+.xref-preview {
+  position: absolute;
+  z-index: 50;
+  max-width: 24rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+.xref-preview-title {
+  display: block;
+  font-family: Georgia, serif;
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: var(--ink);
+  margin-bottom: 0.25rem;
+}
+.xref-preview-dek {
+  display: block;
+  color: var(--muted);
+  margin-bottom: 0.35rem;
+}
+.xref-preview-meta {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--accent);
+  font-weight: 600;
+}
+@media print { .xref-preview { display: none; } }
 .site-header {
   border-bottom: 1px solid var(--border);
   padding: 1.1rem 1.25rem;
@@ -575,6 +650,7 @@ def page_shell(
   <link rel="stylesheet" href="{rel_root}style.css">
   <link rel="alternate" type="application/rss+xml" title="{html.escape(site['title'])} (RSS)" href="{rel_root}feed.xml">
   <link rel="blyg-manifest" href="{rel_root}blyg.json">{me_links}{wm_link}
+  <script src="{rel_root}preview.js" defer></script>
 {extra_head}</head>
 <body>
   <header class="site-header">
@@ -614,6 +690,93 @@ if (box) {
   });
 }
 </script>"""
+
+PREVIEW_JS = """// Zero-fetch desktop/keyboard hover preview cards for internal workbench links.
+// Inspired by Ivo Velitchkov's blygoth preview.js; touch taps follow links normally.
+(() => {
+  const SEL = "a[data-preview-title]";
+  const ID = "xref-preview";
+  const EDGE = 10;
+  let active = null;
+  let box = null;
+  let hideTimer = 0;
+
+  function hide() {
+    clearTimeout(hideTimer);
+    if (box) box.remove();
+    if (active) active.removeAttribute("aria-describedby");
+    active = null;
+    box = null;
+  }
+
+  function hideSoon() {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(hide, 180);
+  }
+
+  function makeLine(cls, text) {
+    const el = document.createElement("span");
+    el.className = cls;
+    el.textContent = text;
+    return el;
+  }
+
+  function show(target, x, y) {
+    clearTimeout(hideTimer);
+    if (active === target) return;
+    hide();
+    active = target;
+    box = document.createElement("div");
+    box.id = ID;
+    box.className = "xref-preview";
+    box.setAttribute("role", "tooltip");
+    box.append(makeLine("xref-preview-title", target.dataset.previewTitle || ""));
+    if (target.dataset.previewDek) {
+      box.append(makeLine("xref-preview-dek", target.dataset.previewDek));
+    }
+    if (target.dataset.previewMeta) {
+      box.append(makeLine("xref-preview-meta", target.dataset.previewMeta));
+    }
+    document.body.append(box);
+    target.setAttribute("aria-describedby", ID);
+
+    const rects = [...target.getClientRects()];
+    const at = rects.find((r) => y >= r.top && y <= r.bottom && x >= r.left && x <= r.right) || rects[0] || target.getBoundingClientRect();
+    const bw = box.offsetWidth;
+    const bh = box.offsetHeight;
+    const vw = document.documentElement.clientWidth;
+    const left = Math.max(EDGE, Math.min(at.left, vw - bw - EDGE));
+    const below = at.bottom + EDGE + bh <= window.innerHeight || at.top < bh + EDGE;
+    box.style.left = `${left + window.scrollX}px`;
+    box.style.top = `${(below ? at.bottom + EDGE : at.top - bh - EDGE) + window.scrollY}px`;
+  }
+
+  const isMouse = (e) => e.pointerType !== "touch";
+  document.addEventListener("pointerover", (e) => {
+    if (!isMouse(e)) return;
+    const t = e.target && e.target.closest ? e.target.closest(SEL) : null;
+    if (t) show(t, e.clientX, e.clientY);
+    else if (box && box.contains(e.target)) clearTimeout(hideTimer);
+  });
+  document.addEventListener("pointerout", (e) => {
+    if (box && isMouse(e) && ((active && active.contains(e.target)) || box.contains(e.target))) {
+      hideSoon();
+    }
+  });
+  document.addEventListener("focusin", (e) => {
+    if (e.target && e.target.matches && e.target.matches(SEL) && e.target.matches(":focus-visible")) {
+      const r = e.target.getBoundingClientRect();
+      show(e.target, r.left, r.bottom);
+    }
+  });
+  document.addEventListener("focusout", (e) => {
+    if (active && e.target === active) hide();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && box) hide();
+  });
+})();
+"""
 
 
 def main() -> None:
@@ -661,12 +824,14 @@ def main() -> None:
     for it in parsed_items:
         tmap = title_map_without(it["id"])
         linked: set[str] = set()
-        it["html_live"] = md_to_html(it["content_body"], tmap, "../", linked)
-        it["html_pin"] = md_to_html(it["content_body"], tmap, "../../", None)
-        it["html_abs"] = md_to_html(it["content_body"], tmap, f"{origin}f/", None)
+        it["html_live"] = md_to_html(it["content_body"], tmap, "../", linked, self_origins, by_id)
+        it["html_pin"] = md_to_html(it["content_body"], tmap, "../../", None, self_origins, by_id)
+        it["html_abs"] = md_to_html(it["content_body"], tmap, f"{origin}f/", None, self_origins, None)
         it["content_hash"] = "sha256:" + hashlib.sha256(it["content_md"].encode("utf-8")).hexdigest()
-        total_xrefs += len(linked)
-        for tid in sorted(linked):
+        valid_links = sorted(tid for tid in linked if tid in by_id)
+        it["linked_ids"] = valid_links
+        total_xrefs += len(valid_links)
+        for tid in valid_links:
             backlinks[tid].append(it)
 
     if out.exists():
@@ -674,6 +839,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / ".nojekyll").write_text("", encoding="utf-8")
     (out / "style.css").write_text(STYLE_CSS, encoding="utf-8")
+    (out / "preview.js").write_text(PREVIEW_JS, encoding="utf-8")
 
     latest_updated = max(it["updated"] for it in parsed_items)
     essay_latest = max((it["updated"] for it in parsed_items if it["role"] != "note"), default=latest_updated)
@@ -756,6 +922,7 @@ def main() -> None:
         it["card_html"] = card_html
         it["card_hash"] = card_hash
 
+        links_list = [{"id": tid} for tid in it["linked_ids"]]
         item_json = {
             "blyg": site["protocol_version"],
             "id": item_id,
@@ -770,6 +937,7 @@ def main() -> None:
             "content_html": card_html,
             "content_hash": card_hash,
             "media": [],
+            **({"links": links_list} if links_list else {}),
             "changelog": changelog,
         }
         pinned_json = {
@@ -785,6 +953,7 @@ def main() -> None:
             "content_md": card_md,
             "content_html": card_html,
             "content_hash": card_hash,
+            **({"links": links_list} if links_list else {}),
         }
         (out / "items" / f"{item_id}.json").write_text(
             json.dumps(item_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -810,12 +979,12 @@ def main() -> None:
                 pair_block = f"""
       <aside class="companion-callout">
         <strong>{html.escape(it.get('pair_label', 'Paired piece'))}</strong>
-        <a href="{link_prefix}{pair['id']}/">{html.escape(pair['title'])}</a> — {html.escape(pair['dek'])}
+        <a class="xref" href="{link_prefix}{pair['id']}/"{preview_attrs_for(pair['id'], by_id)}>{html.escape(pair['title'])}</a> — {html.escape(pair['dek'])}
       </aside>"""
             bl_block = ""
             if bls:
                 bl_lis = "".join(
-                    f'<li><a href="{link_prefix}{b["id"]}/">{html.escape(b["title"])}</a></li>'
+                    f'<li><a class="xref" href="{link_prefix}{b["id"]}/"{preview_attrs_for(b["id"], by_id)}>{html.escape(b["title"])}</a></li>'
                     for b in bls
                 )
                 bl_block = f"""
@@ -852,6 +1021,29 @@ def main() -> None:
       {prov}
     </article>"""
 
+        item_abs_url = f"{origin}f/{item_id}/"
+        json_ld_obj: dict = {
+            "@context": {
+                "@vocab": "https://schema.org/",
+                "dcterms": "http://purl.org/dc/terms/",
+                "url": {"@type": "@id"},
+            },
+            "@id": item_abs_url,
+            "@type": "Article",
+            "headline": it["title"],
+            "url": item_abs_url,
+            "datePublished": it["created"][:10],
+            "dateModified": it["updated"][:10],
+            "wordCount": it["words"],
+            "author": {"@type": "Person", "name": site["author_name"], "url": origin},
+            "isPartOf": {"@id": origin},
+        }
+        if it["dek"]:
+            json_ld_obj["description"] = it["dek"]
+        if it["linked_ids"]:
+            json_ld_obj["dcterms:references"] = [{"@id": f"{origin}f/{tid}/"} for tid in it["linked_ids"]]
+        json_ld_str = json.dumps(json_ld_obj, ensure_ascii=False).replace("</", "<\\/")
+
         f_dir = out / "f" / item_id
         f_dir.mkdir(parents=True, exist_ok=True)
         (f_dir / "index.html").write_text(
@@ -862,7 +1054,11 @@ def main() -> None:
                 body_html=build_article("../../", is_pin=False),
                 has_split_nav=has_split_nav,
                 has_notes=has_notes,
-                extra_head=f'  <link rel="alternate" type="application/json" href="../../items/{item_id}.json">\n',
+                extra_head=(
+                    f'  <link rel="canonical" href="{html.escape(item_abs_url, quote=True)}">\n'
+                    f'  <link rel="alternate" type="application/json" href="../../items/{item_id}.json">\n'
+                    f'  <script type="application/ld+json">{json_ld_str}</script>\n'
+                ),
             ),
             encoding="utf-8",
         )

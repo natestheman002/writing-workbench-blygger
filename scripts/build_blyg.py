@@ -229,8 +229,8 @@ def render_inline(
         inner = m.group(1)
         key = norm_title(inner)
         hit = title_map.get(key)
-        if not hit and ":" in key:
-            hit = title_map.get(key.split(":", 1)[0].strip())
+        if not hit and ":" in inner:
+            hit = title_map.get(norm_title(inner.split(":", 1)[0]))
         if hit:
             target_id, _ = hit
             if linked_ids is not None:
@@ -1093,8 +1093,8 @@ def main() -> None:
     for it in parsed_items:
         nt = norm_title(it["title"])
         global_title_map[nt] = (it["id"], it["title"])
-        if ":" in nt:
-            short = nt.split(":", 1)[0].strip()
+        if ":" in it["title"]:
+            short = norm_title(it["title"].split(":", 1)[0])
             if len(short) >= 10 and short not in global_title_map:
                 global_title_map[short] = (it["id"], it["title"])
 
